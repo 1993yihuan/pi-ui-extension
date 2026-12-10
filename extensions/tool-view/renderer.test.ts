@@ -186,7 +186,7 @@ test("uses one official renderer resolver without replacing or executing Pi tool
       "read", "renderer-call", args, {}, read, { requestRender() {} } as any, directory,
     );
     transcript.updateResult(result, false);
-    const plain = (lines: string[]) => lines.join("\n").replace(/\u001b\[[0-9;]*m/g, "");
+    const plain = (lines: readonly string[]) => lines.join("\n").replace(/\u001b\[[0-9;]*m/g, "");
     assert.match(plain(transcript.render(100)), /  ›  read  example\.ts/);
     function clickToolHeading(marker: string) {
       const lines = transcript.render(100).map(line => line.replace(/\u001b\[[0-9;]*m/g, ""));

@@ -101,7 +101,7 @@ Output line counts use `line/lines` (or `out` as a narrow-screen fallback), whil
 
 Supported built-in tools, **including Codemode**, can be clicked to expand Pi's **native** details without leaving Compact. Focus uses this same compact tool presentation. Collapsed Codemode shows just the tool name plus nested-call status/count, output size and duration. Its input script line count is intentionally omitted. An expanded Codemode shows the native script, nested tool calls and arguments, output and errors; clicking again restores the two-line Compact summary. The native renderer retains its own expanded state and display logic. Normal still uses Pi's full native rendering; Hidden removes transcript rows without cancelling execution or usage accounting.
 
-**Why a host UI adapter exists:** Pi 1.5.0 self-rendered tool components insert a leading blank row before each tool. Public tool renderer APIs cannot control that space. Compact therefore uses a deliberately limited compatibility adapter to remove **exactly one expected blank row** for renderers owned by this extension, and adjusts the mouse y-coordinate so click expansion still targets the right row. It does not add or remove Thinking rows or change third-party, Normal or Hidden layouts; the expanded Thinking body only reads whether the guard is active to know if the tool row after it still supplies that blank.
+**Why a host UI adapter exists:** Pi 1.5.0 and later self-rendered tool components insert a leading blank row before each tool. Public tool renderer APIs cannot control that space. Compact therefore uses a deliberately limited compatibility adapter to remove **exactly one expected blank row** for renderers owned by this extension, and adjusts the mouse y-coordinate so click expansion still targets the right row. It does not add or remove Thinking rows or change third-party, Normal or Hidden layouts; the expanded Thinking body only reads whether the guard is active to know if the tool row after it still supplies that blank.
 
 The adapter:
 
@@ -141,6 +141,6 @@ MCP status UI never displays commands, raw endpoint URLs, headers, tokens, envir
 
 ## Dependency and release considerations
 
-The Pi coding-agent and TUI packages are peer dependencies to avoid bundling duplicate host instances. The code still protects against the real CLI's separately bundled UI runtime via explicit host shape checks. Pi **1.5.0** is the minimum supported version; CI tests Node 22.19.0/24 against Pi SDK 1.5.0.
+The Pi coding-agent and TUI packages are peer dependencies to avoid bundling duplicate host instances. The code still protects against the real CLI's separately bundled UI runtime via explicit host shape checks. Pi **1.9.0** is the minimum supported version; CI tests Node 22.19.0/24 against Pi SDK 1.9.0.
 
 Published npm tarballs contain runtime TypeScript sources but not `*.test.ts`. The full test suite and release workflow are described in [Development](DEVELOPMENT.md); there is no need to ship these architecture notes in the npm tarball when the main README links to the GitHub copies.

@@ -1,7 +1,6 @@
-// The supported Pi SDK exports no MCP config validator from its package root
-// (1.5.0 still keeps it in dist/core/mcp-servers.js), so this read-only
-// acceptance check stays aligned with Pi's own validator; never resolve
-// credentials, execute commands, or return raw validation errors.
+// The supported Pi SDK exports no MCP config validator from its package root,
+// so this read-only acceptance check stays aligned with Pi's own validator;
+// never resolve credentials, execute commands, or return raw validation errors.
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -40,7 +39,8 @@ function validOAuth(value: unknown): boolean {
   if (value.clientName !== undefined && (typeof value.clientName !== "string" || !value.clientName.trim())) {
     return false;
   }
-  if (value.clientRegistration !== undefined && value.clientRegistration !== "dcr") {
+  if (value.clientRegistration !== undefined && value.clientRegistration !== "auto" &&
+    value.clientRegistration !== "dcr") {
     if (value.clientRegistration !== "cimd" || value.clientId !== undefined || value.clientName !== undefined ||
       (callback && (callback.hostname === "[::1]" || callback.pathname !== "/callback"))) return false;
   }
@@ -61,6 +61,7 @@ export function validNativeMcpServer(value: Record<string, unknown>): boolean {
     return false;
   }
   if (value.description !== undefined && typeof value.description !== "string") return false;
+  if (value.protocol !== undefined && value.protocol !== "auto" && value.protocol !== "2026-07-28") return false;
   if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout > 0))) return false;
   const type = value.type;
   if (typeof value.url === "string" && (type === undefined || type === "http" || type === "streamable-http")) {

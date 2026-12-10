@@ -4,12 +4,12 @@ const LAYOUT_NODE = Symbol.for("@earendil-works/pi-tui/layout-node");
 
 /** Only extension-owned panels opt in; no host components or prototypes change. */
 export function createSidebarRenderCache() {
-  const caches = new Set<Map<number, string[]>>();
+  const caches = new Set<Map<number, ReturnType<Component["render"]>>>();
   return {
     beginFrame(): void { for (const cache of caches) cache.clear(); },
     cacheRender(component: Component): void {
       const render = component.render;
-      const cache = new Map<number, string[]>();
+      const cache = new Map<number, ReturnType<Component["render"]>>();
       caches.add(cache);
       component.render = function (width) {
         let lines = cache.get(width);
@@ -29,7 +29,7 @@ export class SidebarLayoutRoot extends HStack {
     super(children);
   }
 
-  override render(width: number): string[] {
+  override render(width: number): ReturnType<HStack["render"]> {
     this.beginFrame();
     return super.render(width);
   }

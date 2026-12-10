@@ -70,7 +70,7 @@ test("an SDK axis cannot pass with a mixed or incomplete Pi family", () => {
     assert.ok(args.includes("--no-save") && args.includes("--no-package-lock"),
       "a matrix install must not rewrite the manifest or the lockfile");
   }
-  assert.throws(() => sdkInstallArgs("1.3.0"), /Unknown Pi SDK version/);
+  for (const version of ["1.3.0", "1.5.0"]) assert.throws(() => sdkInstallArgs(version), /Unknown Pi SDK version/);
 });
 
 test("the installed Pi tree is read including nested copies and their versions", () => {

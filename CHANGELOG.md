@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.30.1
+
+- Raise the minimum supported Pi runtime to `>= 1.9.0`, dropping support for Pi `1.5.x–1.8.x`. Users remaining on Pi `1.5.x–1.8.x` can pin `pi-ui-extension@1.20.5` (or the `v1.20.5` tag).
+- Adapt sidebar `Component.render()` return types (`ViewportPadding`, `ViewportHeightContent`, `createSidebarRenderCache`, and `SidebarLayoutRoot`) and `extensions/tool-view/renderer.test.ts` to Pi `1.9.0`'s `readonly string[]` signature.
+- Sync read-only MCP configuration validation (`validNativeMcpServer` and `validOAuth`) with Pi `1.9.0`'s `protocol` (`"auto"` / `"2026-07-28"`) and `oauth.clientRegistration: "auto"`.
+- Narrow the CI compatibility matrix (`scripts/ci.mjs`, `.github/workflows/ci.yml`) to Node.js `22.19.0` and `24` against Pi SDK `1.9.0`.
+
 ## 1.20.5
 
 - The CTX panel reuses the host's context-usage scan until the branch leaf or the context-window model changes, instead of rescanning a full session projection on every rendered frame. An in-place message change, a model change, a branch switch and compaction still force a fresh scan.

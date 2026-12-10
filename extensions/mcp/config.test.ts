@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { LoadedMcpConfig } from "@earendil-works/pi-coding-agent";
 import { configuredMcpServers } from "./status-center.ts";
+import { validNativeMcpServer } from "./config-validation.ts";
 
 // Tests alone may load Pi's non-exported config reader as a behavioral oracle.
 const nativeEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -157,11 +158,16 @@ test("native transport and common setting validation rejects invalid full defini
       { command: "server", args: ["arg"], env: { KEY: "value" }, cwd: ".", timeout: 1 },
       { url: "https://example.invalid", type: "streamable-http", oauth: { clientId: "id", clientSecret: "secret", scope: "read" } },
       { url: "http://127.0.0.1:1234", auth: { provider: "provider" } },
+      { url: "https://example.invalid", oauth: { clientRegistration: "auto" } },
       { url: "https://example.invalid", oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" } },
+      { command: "server", protocol: "auto" },
+      { url: "https://example.invalid", protocol: "2026-07-28" },
     ]) {
       writeConfig(agent, { valid: config });
       assert.equal(compareNative(agent, project).servers.length, 1);
     }
+    assert.equal(validNativeMcpServer({ command: "server", protocol: "bogus" }), false);
+    assert.equal(validNativeMcpServer({ command: "server", protocol: 123 }), false);
   });
 });
 
