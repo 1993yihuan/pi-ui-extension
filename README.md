@@ -17,7 +17,7 @@ pi install npm:pi-ui-extension
 pi --tui-mode fullscreen
 ```
 
-The right sidebar appears automatically, initially occupying about **22% of the terminal width** (minimum 18, maximum 72 character columns); drag its left divider to resize it. The width you drag to is saved to `pi-ui-extension/ui-layout.json` in Pi's agent directory and restored on the next start; without a valid saved value the 22% default applies. A narrower terminal only limits the shown width and never overwrites the saved one. It is not available in regular TUI mode.
+The right sidebar appears automatically when the terminal is at least 120 columns wide, initially occupying about **22% of the terminal width** (minimum 18, maximum 72 character columns); drag its left divider to resize it. The width you drag to is saved to `pi-ui-extension/ui-layout.json` in Pi's agent directory and restored on the next start; without a valid saved value the 22% default applies. A narrower terminal only limits or hides the shown sidebar and never overwrites the saved width. It is not available in regular TUI mode.
 
 ## Features
 
@@ -33,7 +33,7 @@ The interface uses one language at a time. Chinese is selected when `LC_ALL`, th
 
 ### Sessions and cleanup
 
-The **SESSIONS** panel lists recent sessions for the current project. Click a session to switch, or use its actions to rename (`✎`), pin/unpin (`☆` / `★`), delete (`×`), and refresh (`↻`). Pinned sessions appear first.
+The **SESSIONS** panel lists up to 5 recent sessions for the current project (4 when a warning or error hint is shown). Click a session to switch, or use its actions to rename (`✎`), pin/unpin (`☆` / `★`, hidden on very narrow sidebars), delete (`×`), and refresh (`↻`). Pinned sessions appear first.
 
 The number beside each title counts **user questions**; assistant replies and tool results are excluded. For example, `3 · 55m` means three questions and an update 55 minutes ago.
 
@@ -59,7 +59,7 @@ Click `⊗` in the SESSIONS title bar to preview bulk cleanup. The preview shows
 
 The bottom of SESSIONS provides four resource shortcuts:
 
-- **AGENTS.md** — browse instruction resources and read the full selected file.
+- **AGENTS.md** — read the loaded instruction file directly (or pick one first when multiple are loaded).
 - **SKILLS** — browse available skills and their descriptions.
 - **EXT** — view installed or loaded extensions.
 - **MCP** — view server configuration and available connection status.
@@ -70,9 +70,9 @@ The **MCP Status Center** is read-only. **Configured, registered, or loaded does
 
 The **CTX** panel shows:
 
-- Current model, Thinking level, context window/usage, current-run context change, and image count.
-- Context composition: `System`, `Tools`, `Messages`, `Tool Results`, `Summary`, and `Other`.
-- Run turns and elapsed time, average time to first output (**TTFT**), average output speed (**TPS**), the latest TTFT, and available cache metrics.
+- Current model, Thinking level, context window/usage, current-run context change, and cache hit rate (`Cache:X%`, when width allows).
+- Context composition (`System`, `Tools`, `Messages`, `Tool Results`, `Summary`, `Other`) and `Images` count.
+- Run turns and elapsed time, average time to first output (**TTFT**), average output speed (**TPS**), and the latest TTFT with speed indicator.
 
 **Token composition is an estimate**, intended to help understand context usage. It is not exact provider usage or billing data.
 
@@ -87,7 +87,7 @@ One selector controls tool output and Thinking. The default is **Compact**.
 | **Compact** (default) | Compact, indented summaries | Collapsed title such as `+ Thought · 1.3s`; click the title to read the full Thinking text |
 | **Hidden** | Tool output hidden | Read-only status and measured time; no Thinking body |
 
-Switch with the sidebar buttons, **Ctrl+Shift+O**, or `/tool-view normal|focus|compact|hidden|status`. The selection is saved and also updates existing messages in the current session. VIEW keeps the full names (`Normal / Focus / Compact / Hidden`) on one row, with one space after each selection circle and two spaces between modes; on narrower terminals the inter-mode gap shrinks to one space before selection circles are hidden, preserving full names as long as possible. The mode description appears with the main `Tool View: ...` status and mode-change notification (for example, `Tool View: Focus · Thoughts open · tools compact`), not as a separate row beneath VIEW. Display modes do not affect tool execution or usage statistics.
+Switch with the sidebar buttons, **Ctrl+Shift+O**, `/tool-view` (opens a centered mode picker), or `/tool-view normal|focus|compact|hidden|status`. The selection is saved and also updates existing messages in the current session. VIEW keeps the full names (`Normal / Focus / Compact / Hidden`) on one row, with one space after each selection circle and two spaces between modes; on narrower terminals the inter-mode gap shrinks to one space before selection circles are hidden, preserving full names as long as possible. The mode description appears with the main `Tool View: ...` status and mode-change notification (for example, `Tool View: Focus · Thoughts open · tools compact`), not as a separate row beneath VIEW. Display modes do not affect tool execution or usage statistics.
 
 Compact supports `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and `codemode`. Each call has its own summary with output counts, elapsed time when available, and running/failure status:
 
@@ -163,19 +163,7 @@ If you must stay on an older Pi, use `pi install` with the package source `npm:p
 
 CI verifies Pi SDK **1.9.0** on Node.js **22.19.0 and 24**. The declared `>=1.9.0` range keeps 1.9.0 as the minimum supported version and also permits later compatible releases within that range. This release adds no session/configuration format migration.
 
-v1.30.1 raises the minimum supported Pi runtime to **>= 1.9.0** (dropping Pi 1.5.x–1.8.x), adapts sidebar render types to Pi 1.9.0's `readonly string[]` return signature, syncs MCP config validation with `protocol` and `oauth.clientRegistration: "auto"`, and narrows the CI matrix to Pi SDK 1.9.0.
-
-v1.20.5 stops the CTX panel from rescanning context usage on every rendered frame, and reuses the active-branch estimate between `turn_end` and `agent_settled`.
-
-v1.20.3 keeps cached session summaries isolated to the current project when a shared-directory read fails, and completes Chinese CTX labels and states while preserving the English interface.
-
-v1.20.2 aligns the Chinese cleanup protection counts in the full confirmation layout by terminal display width.
-
-v1.20.1 keeps all session cleanup protection counts visible in the narrow Chinese confirmation dialog.
-
-v1.20.0 selects one interface language for sessions, dialogs, and notifications. Chinese follows a `zh` locale; English is the default. `PI_UI_LANG` overrides the locale. Resource and MCP status dialogs report open failures instead of leaving the rejection unhandled. The npm package includes `README.zh-CN.md`.
-
-v1.10.10 only raises this repository's development and CI `undici` override from 8.12.3 to 8.12.4. The patched range covers GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954, GHSA-9v6h-8rgp-m69f (cross-origin credential disclosure in undici's redirect handling), GHSA-3g9m-rv3r-w5w2, and GHSA-r4pc-4jcp-7pqc. It does not replace undici inside Pi Coding Agent 1.5.0, which still pins undici 8.12.3. That host copy changes only when Pi publishes a newer SDK.
+In **v1.30.1**, minimum supported Pi runtime is raised to **>= 1.9.0** (dropping Pi 1.5.x–1.8.x), sidebar render types match Pi 1.9.0's `readonly string[]` signature, MCP config validation aligns with `protocol` and `oauth.clientRegistration: "auto"`, and the CI matrix tests Pi SDK 1.9.0. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## Common questions
 

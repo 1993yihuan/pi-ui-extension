@@ -28,11 +28,13 @@ npm run check:docs
 npm run check:package
 ```
 
-The package check verifies that published runtime TypeScript files are included, while `*.test.ts` files are excluded from the npm tarball. Preview it with:
+The package check verifies that `README.md`, `README.zh-CN.md`, `LICENSE`, and published runtime TypeScript files under `extensions/` are included, while `*.test.*` files are excluded from the npm tarball. Preview it with:
 
 ```bash
 npm pack --dry-run
 ```
+
+`npm test` preloads `scripts/pin-english-locale.mjs` (`PI_UI_LANG=en`) so string assertions run deterministically regardless of host locale, while `extensions/i18n.test.ts` tests locale selection with explicit `env` objects.
 
 For one-off testing against **local source**, use the entry point from the repository root:
 
@@ -47,23 +49,38 @@ pi --no-extensions -e builtin:mcp -e ./extensions/index.ts --tui-mode fullscreen
 ```text
 pi-ui-extension/
 ├── extensions/
-│   ├── ctx/                 # Context composition, deltas, runtime metrics
-│   ├── dialogs/             # Centered TUI overlay dialogs and keyboard handling
-│   ├── footer/              # Compact footer
-│   ├── mcp/                 # MCP resources, runtime state and attribution
-│   ├── session/             # Session browsing, question count and cleanup
-│   ├── sidebar/             # Fullscreen panels, scrolling and resize
-│   ├── tool-view/           # Normal/Compact/Hidden, Thinking and tool counters
+│   ├── ctx/                 # Context composition, deltas, usage cache and runtime metrics
+│   ├── dialogs/             # Centered TUI overlay dialogs, cleanup preview and keyboard/mouse handling
+│   ├── footer/              # Compact directory and Git branch footer
+│   ├── mcp/                 # MCP config validation, resources, status center and attribution
+│   ├── session/             # Session catalog, question count, safety leases and cleanup
+│   ├── sidebar/             # Fullscreen panels, scrolling, render cache and width persistence
+│   ├── tool-view/           # Normal/Focus/Compact/Hidden modes, Thinking, spacing guard and tool counters
+│   ├── i18n.ts              # English/Chinese string table and locale selection
+│   ├── resources.ts         # AGENTS.md, skills and extensions resource loaders and dialogs
 │   └── index.ts             # Pi extension entry point
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   └── DEVELOPMENT.md
+├── scripts/
+│   ├── check-docs.mjs       # Markdown, local-link, Node minimum, install-pin and VIEW-mode checks
+│   ├── check-package.mjs    # npm pack runtime-file inclusion and test-file exclusion check
+│   ├── ci.mjs               # Matrix definition, SDK install/verify, docsOnly classifier and CI aggregator
+│   ├── pin-english-locale.mjs
+│   ├── release.mjs          # Tag/CI validation, pack, publish, npm verification and GitHub Release sync
+│   └── *.test.mjs           # Unit tests for CI, docs and release helpers
 ├── .github/workflows/
 │   ├── ci.yml
 │   └── release.yml
+├── CHANGELOG.md
+├── LICENSE
+├── README.md
+├── README.zh-CN.md
 ├── package.json
 └── tsconfig.check.json
 ```
+
+`extensions/thinking-view/` is an empty leftover directory; all active Thinking rendering, timing, and adapter modules live under `extensions/tool-view/`.
 
 Pi discovers the runtime entry point through the `pi.extensions` manifest in `package.json`:
 
@@ -90,7 +107,7 @@ The matrix, the release gate, and `package.json` must agree: `scripts/ci.mjs` ho
 
 `npm ci` installs the pinned development SDK; every axis then runs `node scripts/ci.mjs install-sdk <version>`, which switches the whole family with `--no-save --no-package-lock` so the manifest and lockfile stay on the development pin. `node scripts/ci.mjs verify-sdk <version>` fails the job when any installed `@earendil-works/*` package differs from the axis, when part of the family is missing, when a second copy is nested inside another Pi package, when the host CLI resolves a TUI other than the root one, or when the installed CLI ships no `dist/bundle/cli.js`. No job can therefore look like its axis while loading classes from another Pi version. Sibling packages such as `pi-schema` are only checked when the axis installs them.
 
-Changes limited to root README files, `LICENSE`, and Markdown/images under `docs/` instead run a lightweight job without installing dependencies. It checks Markdown UTF-8, final newlines, conflict markers, existing local link targets, and npm package contents. External links and section anchors are not fetched or validated. Missing or unreadable Git diffs fall back to the full matrix.
+Changes limited to root README files (`README*.md`), `LICENSE`, and Markdown/images under `docs/` (`*.md`, `*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.svg`, `*.webp`) instead run a lightweight `docs` job without installing dependencies (`npm run check:docs && npm run check:package`). `check-docs.mjs` scans root `README*.md` and `docs/**/*.md`, checking Markdown UTF-8, final newlines, conflict markers, existing local link targets (excluding fenced blocks and external URLs), version-pinned install examples matching `package.json`, declared Node.js minimums, and bold **Normal** / **Focus** / **Compact** / **Hidden** entries in `README.md`, `README.zh-CN.md`, and `docs/ARCHITECTURE.md`. Changes touching `CHANGELOG.md` or `extensions/ctx/README.md` are not treated as `docs_only` and run the full compatibility matrix. Missing or unreadable Git diffs also fall back to the full matrix.
 
 Configure branch protection to require **`CI result`**. This check runs for both routes and fails if any required job fails, is cancelled, or is unexpectedly skipped. Do not require individual matrix jobs, which are intentionally skipped for documentation-only commits. Superseded CI runs are cancelled; release runs use a separate package-wide queue.
 

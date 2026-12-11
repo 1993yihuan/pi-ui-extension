@@ -1,35 +1,54 @@
-# CTX 第一版
+# CTX 上下文与性能面板
 
-保留 model/thinking、pi usage/contextWindow 与进度条。context-mode 的 Events captured 和 Compactions 显示在进度条下方，Composition 内容直接展示，以横线与估算统计分隔，不再显示折叠标题或注册点击监听。内容超出分配高度可滚轮滚动，CTX 最大高度为终端的 35%（至少 10 行），沿用 sidebar 的滚动布局，不获取编辑器键盘焦点。
+CTX 面板在右侧边栏中展示当前会话的模型与思考等级、上下文窗口占比与运行增量、缓存命中率、分类 token 估算、图片数量以及实时运行性能指标（`extensions/ctx/`）。
 
-## 估算口径
+## 面板布局与渲染顺序
 
-- approx = 本地可观测文本 UTF-16 长度 / 4，逐消息向上取整；不是模型 tokenizer。已知消息先经公开 SDK `convertToLlm` 转换，再提取文本，因此包含摘要包装、bash 无输出/退出/取消/截断提示；仍按原始角色分类。未知角色安全降级为外层 content 文本，`excludeFromContext` 的 bash 不计入。
-- 六类为 System、Tools、Messages、Tool Results、Summary、Other。百分比分母是已覆盖分类的估算 token 合计，不是模型窗口；pi usage 单独展示，不校准分类。
-- System 使用 ctx.getSystemPrompt() 的可观测字符串；无法取得时 unknown。Tools 通过 pi.getActiveTools()/getAllTools() 仅选取当前启用的工具，逐工具序列化 `{name, description, parameters}`，按 UTF-16 长度 / 4 向上取整后合计，并纳入分类百分比分母。不计 sourceInfo、执行函数及已归入 System 的 promptGuidelines；未直接启用的工具不重复计入。无启用工具为 0；API 不可用、启用工具缺少定义或 schema 无法序列化时保持 unknown，避免显示不完整合计。工具定义在每次现有快照事件刷新时重新读取（包括动态启用/禁用），不在 render 中读取；空闲时注册工具将在下一次快照事件反映。
-- Tools 在 `before_provider_request` 事件后优先统计 provider-specific payload 的工具字段序列化文本（顶层 `tools`、Gemini SDK 的 `config.tools`、Bedrock 的 `toolConfig.tools`，仍按 UTF-16 长度 / 4 估算）；未观察到或无法识别 payload 时，回退到当前启用工具 schema 的本地估算。已知请求格式中缺少工具或工具列表为空时统计为 0。它仍不是模型 tokenizer、HTTP 字节数或计费 token，也不包含 headers；如果后续扩展继续改写 payload，面板值可能是本扩展处理时观察到的版本。Images 仅统计请求消息/输入中的图片块数量（含 Gemini `inlineData` 的图片 MIME、Bedrock `image`），不将工具 schema 中的同名字段计为图片，不序列化请求或计算未展示的字节数；无法识别请求内容时回退到当前 context 消息；已知请求内容中无图片时统计为 0，未能观测时显示 `not observed`。
-- context 事件提供调用前的消息快照；session_start/tree/compact、turn_end、agent_settled 使用 buildSessionProjection() 重建 compaction-applied active branch（含 context 编辑）。后者显示 active branch，前者显示 context hook。事件之外只读取缓存，不在 render 中扫描历史。
-- Messages 包括 user/assistant 文本、thinking 和 tool call 名称/参数；Tool Results 仅计 content；Summary 包括 compaction/branch summary；Other 包括可发送 custom message 和非排除的用户 bash。
-- Tool Results 按当前快照工具结果文本估算。每条 Tool Result 的 content 只计一次，不遍历内部操作；不读 details、全量 JSONL、沙箱、截断前原始输出或被压缩结果。已返回 content 内的截断提示本身仍属于可发送文本。
+`ContextPanel`（`extensions/ctx/panel.ts`）由上至下依次渲染：
 
-Composition 的 token 估算使用 `~` 前缀及 K/M 紧凑缩写（四舍五入），百分比保留一位小数。宽度不足时标签与数值拆行；支持的最小侧栏宽 18 可完整显示如 `~100K 100.0%`。
+1. **模型与思考等级**：`<model>｜<thinkingLevel>`（无模型时显示 `no-model` / `未选择模型`；关闭思考时显示 `off` / `关闭`；thinking 等级使用渐变色渲染）。
+2. **用量摘要与缓存命中率**：左侧显示 `<percent>%/<contextWindow>`（如 `42%/200K`，未知时为 `?/?`）及本次运行净增量（`+X` 或 `−X`，为 0 或未建立基准时不显示）；宽度允许时右侧对齐显示 `Cache:<rate>%` / `缓存:<rate>%`（未知时为 `:?`）。
+3. **上下文进度条**：按 `<60%`（success）、`>=60%`（warning）、`>=85%`（error）着色；当本次运行有正增量且窗口有效时，已填充段最右侧用 accent 色块标出增量份额（至少 1 列，不超过已用段长度）。
+4. **分隔线**（`─`）。
+5. **分类估算与图片统计**：展示 `System`、`Tools`、`Messages`、`Tool Results`、`Summary`、`Other` 六类估算 token 与占比（无快照时显示 `No snapshot available` / `暂无上下文快照`），以及 `Images` / `图片` 数量（未观测时显示 `⚠ Images not observed` / `⚠ 图片 未观测到`）。宽度不足时标签与数值自动拆行显示。
+6. **分隔线**（`─`）与 **活动指标**（原独立 ACTIVITY 面板已合并至此）：
+   - 第一行：状态与平均性能，如 `Ready` / `就绪`，或 `N turns · 时长 · AVG TTFT ... · AVG TPS ...`（settled 后显示 `done` / `已完成` 或 `aborted` / `已中断`；窄屏依次回退为仅状态、`NT ... 时长` 或仅平均值，以保持单行可见）。
+   - 第二行：最新一次观测到的 `TTFT`（含 `fast`/`normal`/`slow` 或 `快`/`正常`/`慢` 速度标签；运行中尚无 TTFT 时附带 `· pending` / `· 等待中`）。
 
-## 本次运行增量
+CTX 面板在 `extensions/sidebar/default-panels.ts` 中配置最小高度为 `10` 行、最大高度为终端行数的 `35%`（至少 `10` 行），外层包裹 `AdaptiveScrollView`（不跟随末尾，内容超出时显示滚动条并支持滚轮滚动，不获取编辑器键盘焦点）。
 
-以一次 agent 运行（`before_agent_start` 到 `agent_settled`，包括自定义消息触发的运行）为单位：基线是上一次运行结束后的分类估算总量，`turn_end` 只重算快照、不推进基线，因此增量在运行过程中实时增长，`agent_settled` 后定格。数值是净增长，压缩造成的下降显示为负。`session_start`、`session_tree`、`session_compact` 会把基线重置为当前总量，此时不显示增量。
+## 估算口径（`ctx/data.ts`）
 
-进度条最右侧的 accent 段是增量在窗口中的份额，宽度为 `round(内容宽 × 增量 / contextWindow)`，向上至少 1 格，且不会超出已用段，所以条的总长度不变。增量文字显示在 `已用%/窗口` 之后：正增量用 accent，负增量用 warning。增量为 0、基准未建立或窗口未知时，既不留文字也不画段。增量与分类估算同源（本地启发式），不含 `~` 前缀。
+- **本地启发式**：`estimateTextTokens()` 使用 `Math.ceil(text.length / 4)`（按 UTF-16 字符长度 / 4 向上取整），**不是模型 tokenizer 或计费数据**。
+- **消息转换与分类**：已知角色（`user`、`assistant`、`toolResult`、`custom`、`bashExecution`、`compactionSummary`、`branchSummary`）先经 SDK `convertToLlm` 转换再提取文本（因此包含摘要与 bash 包装/截断提示），仍按原始角色归类：`user`/`assistant` 归入 `Messages`，`toolResult` 归入 `Tool Results`，`compactionSummary`/`branchSummary` 归入 `Summary`，其余归入 `Other`（`excludeFromContext` 为 true 的 `bashExecution` 不计入）；未知扩展角色安全降级为仅读取外层 `content`。百分比分母为六类已覆盖估算 token 之和，不以模型窗口校准。
+- **System 与 Tools**：
+  - `System` 读取 `ctx.getSystemPrompt()`，不可用时记为 `unknown`。
+  - 未观测到 provider 请求时，`Tools` 通过 `pi.getActiveTools()` 与 `pi.getAllTools()` 选取当前启用工具，逐一序列化 `{ name, description, parameters }` 估算；无启用工具记为 `0`，缺失定义或无法序列化时记为 `unknown`。
+  - 触发 `before_provider_request` 后，若请求体符合可识别的 provider 信封格式（Gemini 的 `config.tools`/`contents`、Bedrock 的 `toolConfig.tools`/`messages`，或 Anthropic/OpenAI 的顶层 `tools` 与 `messages`/`input`），优先按序列化后的 provider 工具字段估算 `Tools`（空或缺失记为 `0`），并统计请求内容中的图片块数量（含 `image`/`image_url`/`input_image`、Gemini `inlineData` 图片 MIME 与 Bedrock `image` 结构）；无法识别时保留上下文消息回退值。
+- **快照来源与估算复用**：
+  - `context` 事件直接基于 `event.messages` 生成快照（来源为 `context hook`），并清除上一轮的 provider 工具/图片观测缓存。
+  - `session_start`、`session_tree`、`session_compact`、`turn_end` 与 `agent_settled` 通过 `ctx.sessionManager.buildSessionProjection()` 重建已应用上下文编辑和压缩的活动分支（过滤 `system` 角色消息，来源为 `active branch`）。
+  - `installContextEstimates` 通过 `readBranchKey()` / `sameBranchKey()` 缓存活动分支的消息估算结果：当 `turn_end` 与紧随其后的 `agent_settled` 处于同一分支叶节点（`sessionManager`、`sessionId`、`leafId`、`leaf` 均未变化）时，直接复用已缓存的 `MessageContextEstimate`，避免重复执行耗时的 `buildSessionProjection()` 全量扫描；同时每次刷新仍会重新读取 `ctx.getSystemPrompt()`、启用工具定义、provider 观测值并更新增量与基准。
 
-## 活动指标（原 ACTIVITY 面板）
+## 宿主 `getContextUsage()` 缓存与失效策略（`ctx/usage.ts`）
 
-独立 ACTIVITY 面板已移除，其内容移到进度条下方，以横线与分类统计分隔：状态 + 平均性能、最新 TTFT。
+- Pi 宿主的 `ctx.getContextUsage()` 每次调用都会执行完整的会话投影与 token 扫描。为避免 `ContextPanel.render()` 在每帧渲染时重复触发宿主扫描，`createPanelContextUsage()` 使用 `createContextUsageCache()` 按 `BranchKey` + `modelKey`（`provider`、`id`、`contextWindow`）缓存其返回值。
+- **虚拟模型不缓存**：当 `model.api === "pi-virtual"` 时直接回退为每帧读取宿主（因为路由到的物理模型上下文窗口可能在分支叶节点未移动时变化）；`sameWindow()` 也会校验宿主返回的 `contextWindow` 与当前模型声明一致，避免缓存路由器不匹配结果。
+- **显式失效时机**：除分支叶节点或模型窗口变化外，`extensions/index.ts` 在 `message_end`（处理原地替换消息但未移动叶节点的场景）、`session_tree`、`session_compact` 和 `model_select` 事件时调用 `contextUsage.invalidate()` 主动清除缓存。
 
-- 第一行：`N turns · 时长 · AVG TTFT · AVG TPS`。运行中时长按秒刷新（CTX 面板每秒 requestRender 一次），settled 后显示 `done 时长`，主动取消则显示 `aborted 时长`（未完成工具计为 cancelled 而非 failed），空闲显示 `Ready`。窄屏依次回退为 `状态`、`NT done 时长`、仅平均值，保证窗口内可见。
-- 第二行：最新一次观测到的 TTFT（含 fast/normal/slow 标签），不是平均值——平均值只在第一行。进行中且尚无 TTFT 时显示 `pending`。
-- 追踪器（TTFT/TPS 采样、turn 与工具记录）位于 `ctx/activity.ts`，由 `ctx/panel.ts` 渲染时读取；活动快照只用于这两行，面板不再注册独立的 layout 条目。
+## 本次运行增量与缓存命中率
+
+- **运行增量**：以单次 agent 运行为单位（`before_agent_start` 重置当前基线 `settledTotal` 为当前总量并清空增量；`turn_end` 重算快照并计算与 `settledTotal` 的差值但不推进基线；`agent_settled` 重算快照、更新增量并将 `settledTotal` 推进到结算后总量）。`session_start`、`session_tree`、`session_compact` 会重建快照并将基线重置为当前总量（不显示增量）。压缩导致的上下文减少显示为负增量（`−X`，warning 色）。
+- **缓存命中率**（`extensions/index.ts`）：在 `session_start` 和 `session_tree` 时遍历当前分支 `message` 条目的 `usage`，并在每个 assistant `message_end` 时累加 `input`、`cacheRead`、`cacheWrite`；按 `cacheRead / (input + cacheRead + cacheWrite) * 100` 计算百分比并四舍五入显示（分母为 0 时显示 `0%`）。
+
+## 活动追踪、流式采样与国际化
+
+- **活动追踪**（`ctx/activity.ts`）：在 `agent_start`、`turn_start`、`before_provider_request`、`message_update`、`message_end`、`tool_execution_start`/`end`、`turn_end` 与 `agent_settled` 中采样 TTFT、TPS、回合与工具状态；`agent_settled` 遇到 `event.aborted === true` 时将未完成工具标记为 `cancelled` 而非 `failed`。`default-panels.ts` 仅在 `activity.phase === "running"` 时启动每秒一次的 `tui.requestRender()` 定时器以刷新运行用时，结束后立即停止。
+- **流式采样节流**（`createStreamingTokenSampler`）：首条正输出 token 立即更新以即时测得 TTFT，此后至少间隔 `150 ms` 才重新采样 `estimateTokens(message)`，且 token 数未变化时不触发回调重绘。
+- **中英文国际化**（`extensions/i18n.ts`）：面板中的所有用户可见标签与状态（如 `Ready`/`就绪`、`done`/`已完成`、`aborted`/`已中断`、`pending`/`等待中`、`Cache`/`缓存`、`Images`/`图片`、`not observed`/`未观测到`、六类分类名及 `[fast]`/`[快]`、`[normal]`/`[正常]`、`[slow]`/`[慢]` 速度标签）均遵循 `PI_UI_LANG` / `PI_UI_LANGUAGE` 与 `LC_ALL` / `LC_MESSAGES` / `LANG` 的语言选择逻辑，保持单语言界面。
 
 ## 限制
 
-这是明确标记的本地估算，不宣称最终请求精确统计。后加载扩展仍可能改写 context 或 provider payload；不同 provider 的转换、剔除、包装开销未知。恢复/回合结束时 active branch 可能不同于上次请求经过 context 扩展裁剪后的快照；下一次 context 事件会替换它。模型生成过程中不逐 token 更新分类，最终回合/settled 时更新。只含图片的消息可见文本为零，不代表图片成本为零。
-
-未修改 Pi Core 或全局配置。全屏鼠标/极短终端还应在用户真实终端手工确认。
+- 所有分类统计与增量均为明确标记的本地启发式估算，不代表最终请求精确 token 或计费统计；后加载扩展仍可能改写上下文或 provider payload，不同 provider 的隐含转换与包装开销不可见。
+- 只含图片的消息可见文本 token 估算为零，不代表图片 token 成本为零。
+- 本扩展不修改 Pi Core 或全局配置文件；全屏鼠标滚轮与极窄终端效果建议在真实终端中核验。

@@ -17,7 +17,7 @@ pi install npm:pi-ui-extension
 pi --tui-mode fullscreen
 ```
 
-启动后右侧边栏自动出现，默认约占**终端宽度的 22%**（最小 18、最大 72 个字符列），可拖动左侧分隔线调整宽度。拖动后的宽度会写入 Pi agent 目录下的 `pi-ui-extension/ui-layout.json`，下次启动恢复；没有可用的已保存值时使用 22% 默认宽度。终端变窄只限制当前显示宽度，不会覆盖已保存的宽度。普通 TUI 模式不支持右侧边栏。
+终端宽度不少于 120 列时，启动后右侧边栏会自动出现，默认约占**终端宽度的 22%**（最小 18、最大 72 个字符列），可拖动左侧分隔线调整宽度。拖动后的宽度会写入 Pi agent 目录下的 `pi-ui-extension/ui-layout.json`，下次启动恢复；没有可用的已保存值时使用 22% 默认宽度。终端变窄只会限制或暂时隐藏当前显示的边栏，不会覆盖已保存的宽度。普通 TUI 模式不支持右侧边栏。
 
 ## 功能介绍
 
@@ -33,7 +33,7 @@ pi --tui-mode fullscreen
 
 ### 会话与清理
 
-**SESSIONS** 展示当前项目的最近会话。点击会话可切换，也可使用重命名（`✎`）、置顶 / 取消置顶（`☆` / `★`）、删除（`×`）和刷新（`↻`）操作。置顶会话优先显示。
+**SESSIONS** 展示当前项目最近最多 5 条会话（出现警告或错误提示时展示 4 条）。点击会话可切换，也可使用重命名（`✎`）、置顶 / 取消置顶（`☆` / `★`，极窄边栏下会隐藏该按钮）、删除（`×`）和刷新（`↻`）操作。置顶会话优先显示。
 
 标题旁的数字表示**用户提问次数**，不包含 AI 回复和工具结果。例如，`3 · 55m` 表示三次提问、55 分钟前更新。
 
@@ -59,7 +59,7 @@ pi --tui-mode fullscreen
 
 SESSIONS 底部提供四类资源快捷入口：
 
-- **AGENTS.md**：浏览指令资源，并查看所选文件的完整正文。
+- **AGENTS.md**：直接查看已加载的指令文件正文（存在多个文件时先弹出列表选择）。
 - **SKILLS**：浏览可用技能及其说明。
 - **EXT**：查看安装或加载的扩展。
 - **MCP**：查看服务器配置和可用的连接状态。
@@ -70,9 +70,9 @@ SESSIONS 底部提供四类资源快捷入口：
 
 **CTX** 面板显示：
 
-- 当前模型、Thinking Level、上下文窗口 / 使用量、本轮上下文变化量和图片数量。
-- 上下文组成：`System`、`Tools`、`Messages`、`Tool Results`、`Summary`、`Other`。
-- 本轮 turn 数和用时、平均首次输出等待时间（**TTFT**）、平均输出速度（**TPS**）、最近一次 TTFT，以及可用的缓存指标。
+- 当前模型、Thinking Level、上下文窗口 / 使用量、本轮上下文变化量，以及缓存命中率（`缓存:X%` / `Cache:X%`，宽度允许时显示）。
+- 上下文组成（`系统`/`System`、`工具定义`/`Tools`、`消息`/`Messages`、`工具结果`/`Tool Results`、`摘要`/`Summary`、`其他`/`Other`）与 `图片`/`Images` 数量。
+- 本轮 turn 数和用时、平均首次输出等待时间（**TTFT**）、平均输出速度（**TPS**），以及最近一次 TTFT（含速度标签）。
 
 **Token 组成是估算值**，用于了解上下文使用情况，不等于模型厂商的精确用量或计费数据。
 
@@ -87,7 +87,7 @@ SESSIONS 底部提供四类资源快捷入口：
 | **Compact**（默认） | 缩进紧凑摘要 | 默认折叠为 `+ Thought · 1.3s` 这类标题；点击标题可展开完整 Thinking 正文 |
 | **Hidden** | 隐藏工具输出 | 只读展示状态与测得的耗时，不显示 Thinking 正文 |
 
-点击边栏按钮、按 **Ctrl+Shift+O**，或输入 `/tool-view normal|focus|compact|hidden|status` 切换。选择会自动保存，并同步更新当前会话中已经显示的消息。VIEW 始终单行显示完整模式名称（`Normal / Focus / Compact / Hidden`），圆点与文字间隔一个空格、模式之间间隔两个空格；宽度不足时先将模式间距缩为一个空格，再隐藏圆点，极窄时才裁切文字。模式说明不再占用 VIEW 下方独立的一行，而是追加到主界面的 `Tool View: ...` 状态与切换提示中（例如 `Tool View: Focus · Thoughts open · tools compact`）。显示模式不影响工具执行和调用统计。
+点击边栏按钮、按 **Ctrl+Shift+O**、运行 `/tool-view`（打开居中模式选择器），或输入 `/tool-view normal|focus|compact|hidden|status` 切换。选择会自动保存，并同步更新当前会话中已经显示的消息。VIEW 始终单行显示完整模式名称（`Normal / Focus / Compact / Hidden`），圆点与文字间隔一个空格、模式之间间隔两个空格；宽度不足时先将模式间距缩为一个空格，再隐藏圆点，极窄时才裁切文字。模式说明不再占用 VIEW 下方独立的一行，而是追加到主界面的 `Tool View: ...` 状态与切换提示中（例如 `Tool View: Focus · Thoughts open · tools compact`）。显示模式不影响工具执行和调用统计。
 
 Compact 支持 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls` 和 `codemode`。每次调用独立显示摘要，包括输出数量、可用的耗时，以及运行中 / 失败状态：
 
@@ -163,19 +163,7 @@ VIEW 下方按调用来源分组：
 
 CI 验证的是 Node.js **22.19.0 / 24** 与 Pi SDK **1.9.0** 的组合。`>=1.9.0` 声明保留 1.9.0 作为最低支持版本，也允许该范围内的后续兼容版本。本版本未新增会话或配置格式迁移。
 
-v1.30.1 将最低支持的 Pi 运行时提升至 **>= 1.9.0**（停止支持 Pi 1.5.x–1.8.x），使侧边栏渲染签名适配 Pi 1.9.0 的 `readonly string[]`，同步 MCP 配置校验中的 `protocol` 与 `oauth.clientRegistration: "auto"`，并将 CI 矩阵收口至 Pi SDK 1.9.0。
-
-v1.20.5 让 CTX 面板不再每帧重算上下文用量，并在 `turn_end` 与随后的 `agent_settled` 之间复用活动分支的估算结果。
-
-v1.20.3 修复共享目录读取失败时缓存会话摘要跨项目显示的问题，并补齐 CTX 中文标签和状态文案，保留英文界面行为。
-
-v1.20.2 按终端显示列宽对齐中文会话清理确认弹窗完整布局中的保护原因计数。
-
-v1.20.1 修复中文会话清理确认弹窗在窄布局下保护原因计数显示不全的问题。
-
-v1.20.0 让会话列表、弹窗和通知使用同一种界面语言。区域设置为 `zh` 时使用中文，否则使用英文；`PI_UI_LANG` 可覆盖该选择。打开资源或 MCP 状态弹窗失败时会提示错误，不再留下未处理的 rejection。npm 包包含 `README.zh-CN.md`。
-
-v1.10.10 只把本仓库开发与 CI 依赖树中的 `undici` override 从 8.12.3 升到 8.12.4，覆盖 GHSA-mqg3-3v4r-cm32、GHSA-7xg3-fphp-28hg、GHSA-5rm8-gv32-r954、GHSA-9v6h-8rgp-m69f（undici 在 redirect 时的跨源凭证泄露）、GHSA-3g9m-rv3r-w5w2 和 GHSA-r4pc-4jcp-7pqc。这不会替换 Pi Coding Agent 1.5.0 自带的 undici；该宿主仍精确钉在 undici 8.12.3，只有 Pi 发布新版后才会改变。
+**v1.30.1** 将最低支持的 Pi 运行时提升至 **>= 1.9.0**（停止支持 Pi 1.5.x–1.8.x），使侧边栏渲染签名适配 Pi 1.9.0 的 `readonly string[]`，同步 MCP 配置校验中的 `protocol` 与 `oauth.clientRegistration: "auto"`，并将 CI 矩阵收口至 Pi SDK 1.9.0。完整历史版本变更请见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常见问题
 
