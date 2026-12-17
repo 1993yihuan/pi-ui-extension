@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.30.2
+
+- Verify Pi `1.10.0` compatibility, pin the development SDK (`@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`) to `1.10.0`, and keep `peerDependencies` at `>= 1.9.0` for backward compatibility.
+- Expand the CI compatibility matrix (`scripts/ci.mjs`, `.github/workflows/ci.yml`) to validate Node.js `22.19.0` and `24` against both Pi SDK `1.9.0` and `1.10.0`.
+
 ## 1.30.1
 
 - Raise the minimum supported Pi runtime to `>= 1.9.0`, dropping support for Pi `1.5.x–1.8.x`. Users remaining on Pi `1.5.x–1.8.x` can pin `pi-ui-extension@1.20.5` (or the `v1.20.5` tag).

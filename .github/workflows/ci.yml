@@ -54,9 +54,9 @@ jobs:
       matrix:
         node-version: ['22.19.0', '24']
         # The maintained Pi SDKs; scripts/ci.mjs owns the list. Pi < 1.9.0 (1.2.x-1.8.x)
-        # is no longer supported, and 1.9.0 is both the declared peer minimum and the newest
-        # published SDK. The peer minimum never moves with the pinned development SDK.
-        pi-version: ['1.9.0']
+        # is no longer supported; 1.9.0 is the declared peer minimum, and 1.10.0 is the
+        # newest verified SDK. The peer minimum never moves with the pinned development SDK.
+        pi-version: ['1.9.0', '1.10.0']
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
