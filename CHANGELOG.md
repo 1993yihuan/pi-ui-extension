@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.30.5
+
+- Update development dependencies in `package-lock.json` (`@types/node` `22.20.5` → `22.20.8`, `tsx` `4.23.15` → `4.23.16`).
+- Update `actions/setup-node` in `.github/workflows/ci.yml` and `.github/workflows/release.yml` from `7.1.0` to `7.2.0`.
+
 ## 1.30.3
 
 - Consolidate synchronous exclusive-temp atomic writes into `extensions/atomic-write.ts` (`writeFileAtomicSync`) across sidebar layout persistence, session pins, and active-session leases, ensuring `EEXIST` never removes a foreign temporary file.
