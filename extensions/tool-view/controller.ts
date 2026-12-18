@@ -18,6 +18,7 @@ import { transformThinkingText } from "./thinking.ts";
 import { ThinkingTiming } from "./thinking-timing.ts";
 import { installCompactThinkingAdapter, type CompactThinkingOptions } from "./thinking-adapter.ts";
 import { createDialogUI } from "../dialogs/index.ts";
+import { errorMessage } from "../i18n.ts";
 import { compactCallPrefix, withCompactResultBranch, withNativeChevron } from "./chevron.ts";
 import { installCompactSpacingGuard, markCompactSpacingRenderer } from "./compact-spacing.ts";
 import { loadActivePiBundle } from "./host-bundle.ts";
@@ -61,10 +62,6 @@ function modeLabel(mode: ToolViewMode): string {
 
 function modeMessage(mode: ToolViewMode): string {
   return `Tool View: ${modeLabel(mode)} · ${modeDescription(mode)}`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 type AtomicFs = {

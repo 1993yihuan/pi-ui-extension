@@ -1,7 +1,41 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 
 export type PanelColor = "success" | "error" | "warning" | "dim" | "accent";
+
+export type LayoutRect = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+};
+
+export type LayoutBox = {
+  readonly component: Component;
+  readonly rect: LayoutRect;
+  readonly clip: LayoutRect;
+  readonly children: readonly LayoutBox[];
+};
+
+export type LayoutTui = TUI & { readonly currentLayout?: { readonly root: LayoutBox } };
+
+export function rectContains(rect: LayoutRect, x: number, y: number): boolean {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+}
+
+export function findLayoutBox(box: LayoutBox, component: Component): LayoutBox | undefined {
+  if (box.component === component) return box;
+  for (const child of box.children) {
+    const match = findLayoutBox(child, component);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+export function findComponentLayoutBox(tui: TUI, component: Component): LayoutBox | undefined {
+  const root = (tui as LayoutTui).currentLayout?.root;
+  return root ? findLayoutBox(root, component) : undefined;
+}
 
 export function panelTop(theme: Theme, title: string, renderWidth: number): string {
   const innerWidth = Math.max(1, renderWidth - 2);

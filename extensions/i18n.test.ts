@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { selectLanguage, t, type MessageKey } from "./i18n.ts";
+import { fileURLToPath } from "node:url";
+import { MESSAGE_KEYS, selectLanguage, t, type MessageKey } from "./i18n.ts";
 
 const keys = [
   "session.notify.pinned",
@@ -53,4 +56,39 @@ test("t returns the catalog for the requested language and fills placeholders", 
   );
   assert.equal(t("notify.missingId", { unused: "x" }, enEnv), "Missing session id");
   assert.equal(t("session.title", { shown: 2, total: 9, page: 1, pages: 2 }, enEnv), "Sessions · 2/9 · 1/2");
+});
+
+function placeholders(template: string): string[] {
+  return [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!).sort();
+}
+
+function runtimeSourceText(dir: string): string {
+  const parts: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      parts.push(runtimeSourceText(full));
+    } else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") && entry.name !== "i18n.ts") {
+      parts.push(readFileSync(full, "utf8"));
+    }
+  }
+  return parts.join("\n");
+}
+
+test("every i18n key is non-empty, keeps identical placeholders across en/zh, and is referenced by runtime code", () => {
+  const enEnv = { PI_UI_LANG: "en" };
+  const zhEnv = { PI_UI_LANG: "zh" };
+  const sources = runtimeSourceText(dirname(fileURLToPath(import.meta.url)));
+  assert.ok(MESSAGE_KEYS.length > 0);
+  for (const key of MESSAGE_KEYS) {
+    const enValue = t(key, undefined, enEnv);
+    const zhValue = t(key, undefined, zhEnv);
+    assert.ok(enValue.trim().length > 0, `empty en value for ${key}`);
+    assert.ok(zhValue.trim().length > 0, `empty zh value for ${key}`);
+    assert.deepEqual(placeholders(zhValue), placeholders(enValue), `placeholder mismatch for ${key}`);
+    const prefix = key.includes(".") ? key.slice(0, key.lastIndexOf(".") + 1) : "";
+    const referenced = sources.includes(`"${key}"`) || sources.includes(`'${key}'`) ||
+      (prefix.length > 0 && sources.includes(`\`${prefix}\${`));
+    assert.ok(referenced, `unreferenced i18n key: ${key}`);
+  }
 });

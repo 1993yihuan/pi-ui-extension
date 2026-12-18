@@ -6,7 +6,14 @@ import {
   type TUI,
   type TuiInputListener,
 } from "@earendil-works/pi-tui";
-import { panelBottom, panelContent, panelTop } from "../sidebar/panel.ts";
+import {
+  findComponentLayoutBox,
+  panelBottom,
+  panelContent,
+  panelTop,
+  rectContains as contains,
+  type LayoutBox,
+} from "../sidebar/panel.ts";
 import { installPriorityInputListener, isSidebarInputBlocked, parseSgrMouseEvent } from "../sidebar/resize.ts";
 import { TOOL_VIEW_MODES, type ToolViewMode } from "./types.ts";
 import type { ToolUsageCount, ToolUsageKind, ToolUsageSnapshot } from "./usage.ts";
@@ -19,28 +26,6 @@ export type ToolViewPanelOptions = {
   readonly onSelect: (mode: ToolViewMode) => void;
   readonly showBottomBorder?: boolean;
 };
-
-type LayoutRect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
-type LayoutBox = {
-  readonly component: Component;
-  readonly rect: LayoutRect;
-  readonly clip: LayoutRect;
-  readonly children: readonly LayoutBox[];
-};
-type LayoutTui = TUI & { readonly currentLayout?: { readonly root: LayoutBox } };
-
-function contains(rect: LayoutRect, x: number, y: number): boolean {
-  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
-}
-
-function findLayoutBox(box: LayoutBox, component: Component): LayoutBox | undefined {
-  if (box.component === component) return box;
-  for (const child of box.children) {
-    const match = findLayoutBox(child, component);
-    if (match) return match;
-  }
-  return undefined;
-}
 
 /** Keep the four actual mode names on one row, with one space after each marker and two between modes. */
 const MODE_LABELS: Record<ToolViewMode, string> = {
@@ -141,8 +126,7 @@ export class ToolViewPanel implements Component {
   }
 
   private getLayoutBox(): LayoutBox | undefined {
-    const root = (this.options.tui as LayoutTui).currentLayout?.root;
-    return root ? findLayoutBox(root, this) : undefined;
+    return findComponentLayoutBox(this.options.tui, this);
   }
 
   private modeAt(x: number, y: number): ToolViewMode | undefined {

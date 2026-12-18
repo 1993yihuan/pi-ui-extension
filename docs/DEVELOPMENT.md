@@ -19,13 +19,14 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs type checking, tests, documentation checks, and package validation:
+`npm run check` runs type checking, tests, documentation checks, package validation, and code hygiene checks:
 
 ```bash
 npm run typecheck
 npm test
 npm run check:docs
 npm run check:package
+npm run check:hygiene
 ```
 
 The package check verifies that `README.md`, `README.zh-CN.md`, `LICENSE`, and published runtime TypeScript files under `extensions/` are included, while `*.test.*` files are excluded from the npm tarball. Preview it with:
@@ -56,6 +57,7 @@ pi-ui-extension/
 │   ├── session/             # Session catalog, question count, safety leases and cleanup
 │   ├── sidebar/             # Fullscreen panels, scrolling, render cache and width persistence
 │   ├── tool-view/           # Normal/Focus/Compact/Hidden modes, Thinking, spacing guard and tool counters
+│   ├── atomic-write.ts      # Shared exclusive-temp atomic synchronous file writer
 │   ├── i18n.ts              # English/Chinese string table and locale selection
 │   ├── resources.ts         # AGENTS.md, skills and extensions resource loaders and dialogs
 │   └── index.ts             # Pi extension entry point
@@ -63,12 +65,13 @@ pi-ui-extension/
 │   ├── ARCHITECTURE.md
 │   └── DEVELOPMENT.md
 ├── scripts/
-│   ├── check-docs.mjs       # Markdown, local-link, Node minimum, install-pin and VIEW-mode checks
+│   ├── check-docs.mjs       # Markdown, local-link, CHANGELOG, CI matrix, Node/Pi minimum, install-pin and VIEW-mode checks
+│   ├── check-hygiene.mjs    # Single-source helper, empty-dir and file-size hygiene checks
 │   ├── check-package.mjs    # npm pack runtime-file inclusion and test-file exclusion check
 │   ├── ci.mjs               # Matrix definition, SDK install/verify, docsOnly classifier and CI aggregator
 │   ├── pin-english-locale.mjs
 │   ├── release.mjs          # Tag/CI validation, pack, publish, npm verification and GitHub Release sync
-│   └── *.test.mjs           # Unit tests for CI, docs and release helpers
+│   └── *.test.mjs           # Unit tests for CI, docs, hygiene, package and release helpers
 ├── .github/workflows/
 │   ├── ci.yml
 │   └── release.yml
@@ -79,8 +82,6 @@ pi-ui-extension/
 ├── package.json
 └── tsconfig.check.json
 ```
-
-`extensions/thinking-view/` is an empty leftover directory; all active Thinking rendering, timing, and adapter modules live under `extensions/tool-view/`.
 
 Pi discovers the runtime entry point through the `pi.extensions` manifest in `package.json`:
 
@@ -109,14 +110,14 @@ The matrix, the release gate, and `package.json` must agree: `scripts/ci.mjs` ho
 
 `npm ci` installs the pinned development SDK; every axis then runs `node scripts/ci.mjs install-sdk <version>`, which switches the whole family with `--no-save --no-package-lock` so the manifest and lockfile stay on the development pin. `node scripts/ci.mjs verify-sdk <version>` fails the job when any installed `@earendil-works/*` package differs from the axis, when part of the family is missing, when a second copy is nested inside another Pi package, when the host CLI resolves a TUI other than the root one, or when the installed CLI ships no `dist/bundle/cli.js`. No job can therefore look like its axis while loading classes from another Pi version. Sibling packages such as `pi-schema` are only checked when the axis installs them.
 
-Changes limited to root README files (`README*.md`), `LICENSE`, and Markdown/images under `docs/` (`*.md`, `*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.svg`, `*.webp`) instead run a lightweight `docs` job without installing dependencies (`npm run check:docs && npm run check:package`). `check-docs.mjs` scans root `README*.md` and `docs/**/*.md`, checking Markdown UTF-8, final newlines, conflict markers, existing local link targets (excluding fenced blocks and external URLs), version-pinned install examples matching `package.json`, declared Node.js minimums, and bold **Normal** / **Focus** / **Compact** / **Hidden** entries in `README.md`, `README.zh-CN.md`, and `docs/ARCHITECTURE.md`. Changes touching `CHANGELOG.md` or `extensions/ctx/README.md` are not treated as `docs_only` and run the full compatibility matrix. Missing or unreadable Git diffs also fall back to the full matrix.
+Changes limited to root README files (`README*.md`), `LICENSE`, and Markdown/images under `docs/` (`*.md`, `*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.svg`, `*.webp`) instead run a lightweight `docs` job without installing dependencies (`npm run check:docs && npm run check:package`). `check-docs.mjs` scans root `README*.md`, `CHANGELOG.md`, `docs/**/*.md`, and `extensions/**/*.md`, checking Markdown UTF-8, final newlines, conflict markers, existing local link targets (excluding fenced blocks and external URLs), version-pinned install examples matching `package.json`, `CHANGELOG.md` release heading parity, declared Node.js and Pi minimums, documented CI matrix versions, and bold **Normal** / **Focus** / **Compact** / **Hidden** entries in `README.md`, `README.zh-CN.md`, and `docs/ARCHITECTURE.md`. Changes touching `CHANGELOG.md` or `extensions/ctx/README.md` are not treated as `docs_only` and run the full compatibility matrix. Missing or unreadable Git diffs also fall back to the full matrix.
 
 Configure branch protection to require **`CI result`**. This check runs for both routes and fails if any required job fails, is cancelled, or is unexpectedly skipped. Do not require individual matrix jobs, which are intentionally skipped for documentation-only commits. Superseded CI runs are cancelled; release runs use a separate package-wide queue.
 
 When editing workflow helpers, their focused regression checks can be run without installing the SDK:
 
 ```bash
-node --test scripts/ci.test.mjs scripts/check-docs.test.mjs scripts/release.test.mjs
+node --test scripts/ci.test.mjs scripts/check-docs.test.mjs scripts/check-hygiene.test.mjs scripts/check-package.test.mjs scripts/release.test.mjs
 ```
 
 For workflow syntax checks with `actionlint` 1.7.12, ignore only its unsupported `concurrency.queue` key diagnostic; the queue itself follows the GitHub specification linked below:

@@ -190,7 +190,6 @@ const en = {
   "cleanup.reason.unavailable": "Unavailable session files",
   "cleanup.compact.current": "Current {current} · Pinned {pinned}",
   "cleanup.compact.other": "Other Pi {active} · Unavailable {unavailable}",
-  "cleanup.tiny": "Cur {current} · Pin {pinned} · Pi {active} · N/A {unavailable}",
   "cleanup.reasons": "Protected reasons:",
   "cleanup.warning": "Recent sessions included; unknown Pi instances may be active.",
 } as const;
@@ -354,12 +353,12 @@ const zh: { [K in keyof typeof en]: string } = {
   "cleanup.reason.unavailable": "不可用的会话文件",
   "cleanup.compact.current": "当前 {current} · 已置顶 {pinned}",
   "cleanup.compact.other": "其他 Pi {active} · 不可用 {unavailable}",
-  "cleanup.tiny": "当前 {current} · 置顶 {pinned} · Pi {active} · 不可用 {unavailable}",
   "cleanup.reasons": "受保护原因：",
   "cleanup.warning": "包含最近的会话；未知的 Pi 实例可能仍在使用它们。",
 };
 
 export type MessageKey = keyof typeof en;
+export const MESSAGE_KEYS = Object.keys(en) as readonly MessageKey[];
 
 /** Look up one string and substitute `{name}` placeholders. */
 export function t(

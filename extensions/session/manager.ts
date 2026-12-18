@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { t } from "../i18n.ts";
+import { writeFileAtomicSync } from "../atomic-write.ts";
+import { errorMessage, t } from "../i18n.ts";
 import type { SessionListItem } from "./panel.ts";
 
 export type SessionSort = "recent" | "oldest" | "prompts" | "title";
@@ -41,21 +41,7 @@ function serializeSessionPins(pins: ReadonlySet<string>): string {
 
 /** Atomic, user-private persistence. Never write back a corrupt pins file. */
 function writeSessionPins(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  // "wx" claims the temporary name exclusively. Ownership starts at open, so a partial
-  // write that throws still cleans up its own file, while EEXIST never touches a foreign one.
-  const fd = openSync(temporary, "wx", 0o600);
-  let opened = true;
-  try {
-    writeFileSync(fd, text, { encoding: "utf8" });
-    closeSync(fd);
-    opened = false;
-    renameSync(temporary, path);
-  } finally {
-    if (opened) { try { closeSync(fd); } catch { /* keep the original failure */ } }
-    rmSync(temporary, { force: true });
-  }
+  writeFileAtomicSync(path, text);
 }
 
 function lockOwnerFile(lock: string): string {
@@ -155,7 +141,7 @@ export type SessionManagerOptions = {
 };
 
 function errorText(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).trim() || t("session.unknownError");
+  return errorMessage(error).trim() || t("session.unknownError");
 }
 
 function sortChoices(): ReadonlyArray<{ sort: SessionSort; label: string }> {
@@ -256,7 +242,7 @@ export async function openSessionManager(options: SessionManagerOptions): Promis
         try {
           pinned = options.togglePin(session.id);
         } catch (error) {
-          ui.notify(t("session.notify.pinFailed", { error: error instanceof Error ? error.message : String(error) }), "error");
+          ui.notify(t("session.notify.pinFailed", { error: errorMessage(error) }), "error");
           continue;
         }
         // Already persisted: show it even if the reload below fails.

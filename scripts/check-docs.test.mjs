@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { checkNodeRequirements, checkViewModes } from "./check-docs.mjs";
+import {
+  checkChangelogVersion,
+  checkDocumentedMatrix,
+  checkNodeRequirements,
+  checkPiRequirements,
+  checkViewModes,
+} from "./check-docs.mjs";
+import { NODE_VERSIONS, PI_VERSIONS } from "./ci.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const manifest = JSON.parse(read("../package.json"));
@@ -91,5 +98,51 @@ test("one wrong requirement in a document still fails next to a correct one", ()
       required: false,
     }]),
     /docs\/NOTES\.md: 18\.20\.0 \(expected >= 22\.19\.0/,
+  );
+});
+
+test("both root READMEs and live docs match the declared Pi peer minimum", () => {
+  const peer = manifest.peerDependencies["@earendil-works/pi-coding-agent"];
+  checkPiRequirements(peer, [
+    rootReadme("README.md"),
+    rootReadme("README.zh-CN.md"),
+    { file: "docs/DEVELOPMENT.md", content: read("../docs/DEVELOPMENT.md"), required: false },
+    { file: "docs/ARCHITECTURE.md", content: read("../docs/ARCHITECTURE.md"), required: false },
+    { file: "CHANGELOG.md", content: "# Changelog\n\n## 1.0.0\n- Requires Pi >= 1.5.0.\n", required: false },
+  ]);
+  assert.throws(
+    () => checkPiRequirements(">=1.9.0", [{ file: "README.md", content: "Requires **Pi Coding Agent >= 1.8.0**.", required: true }]),
+    /Outdated Pi minimum in README\.md: 1\.8\.0 \(expected >= 1\.9\.0/,
+  );
+  assert.throws(
+    () => checkPiRequirements(">=1.9.0", [{ file: "README.zh-CN.md", content: "需要 Pi fullscreen 模式。", required: true }]),
+    /Missing Pi minimum in README\.zh-CN\.md: expected Pi >= 1\.9\.0/,
+  );
+});
+
+test("CHANGELOG.md must include a heading for the package.json version", () => {
+  checkChangelogVersion(manifest.version, [{ file: "CHANGELOG.md", content: read("../CHANGELOG.md") }]);
+  assert.throws(
+    () => checkChangelogVersion("9.9.9", [{ file: "CHANGELOG.md", content: "# Changelog\n\n## 1.30.2\n" }]),
+    /missing a "## 9\.9\.9" section/,
+  );
+  assert.throws(() => checkChangelogVersion("1.30.2", []), /Missing CHANGELOG\.md/);
+});
+
+test("root READMEs and maintainer guides document every Node.js and Pi SDK matrix version", () => {
+  checkDocumentedMatrix(NODE_VERSIONS, PI_VERSIONS, [
+    rootReadme("README.md"),
+    rootReadme("README.zh-CN.md"),
+    { file: "docs/DEVELOPMENT.md", content: read("../docs/DEVELOPMENT.md") },
+    { file: "docs/ARCHITECTURE.md", content: read("../docs/ARCHITECTURE.md") },
+  ]);
+  assert.throws(
+    () => checkDocumentedMatrix(["22.19.0", "24"], ["1.9.0", "1.10.0"], [
+      { file: "README.md", content: "Node 22.19.0 / 24, Pi 1.9.0 and 1.10.0." },
+      { file: "README.zh-CN.md", content: "Node 22.19.0 / 24, Pi 1.9.0" },
+      { file: "docs/DEVELOPMENT.md", content: "22.19.0 24 1.9.0 1.10.0" },
+      { file: "docs/ARCHITECTURE.md", content: "22.19.0 24 1.9.0 1.10.0." },
+    ]),
+    /README\.zh-CN\.md must document all supported CI matrix versions; missing 1\.10\.0/,
   );
 });

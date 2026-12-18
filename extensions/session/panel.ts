@@ -8,7 +8,13 @@ import {
   type TuiInputListener,
 } from "@earendil-works/pi-tui";
 import { t } from "../i18n.ts";
-import { panelBottom, panelContent } from "../sidebar/panel.ts";
+import {
+  findComponentLayoutBox,
+  panelBottom,
+  panelContent,
+  rectContains as contains,
+  type LayoutBox,
+} from "../sidebar/panel.ts";
 import { installPriorityInputListener, isSidebarInputBlocked, parseSgrMouseEvent } from "../sidebar/resize.ts";
 
 const MAX_VISIBLE_SESSIONS = 5;
@@ -70,27 +76,6 @@ type SessionActionTarget = {
   readonly session: SessionListItem;
   readonly action: SessionRowAction;
 };
-type LayoutRect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
-type LayoutBox = {
-  readonly component: Component;
-  readonly rect: LayoutRect;
-  readonly clip: LayoutRect;
-  readonly children: readonly LayoutBox[];
-};
-type LayoutTui = TUI & { readonly currentLayout?: { readonly root: LayoutBox } };
-
-function contains(rect: LayoutRect, x: number, y: number): boolean {
-  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
-}
-
-function findLayoutBox(box: LayoutBox, component: Component): LayoutBox | undefined {
-  if (box.component === component) return box;
-  for (const child of box.children) {
-    const match = findLayoutBox(child, component);
-    if (match) return match;
-  }
-  return undefined;
-}
 
 function normalizeTitle(title: string): string {
   const plainText = stripTerminalSequences(title).replace(/[\u0000-\u001f\u007f]/g, " ");
@@ -204,8 +189,7 @@ export class SessionPanel implements Component {
   }
 
   private getLayoutBox(): LayoutBox | undefined {
-    const root = (this.options.tui as LayoutTui).currentLayout?.root;
-    return root ? findLayoutBox(root, this) : undefined;
+    return findComponentLayoutBox(this.options.tui, this);
   }
 
   /** Rows actually drawn: the failure hint takes one slot, so hit-testing uses the same set. */

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { writeFileAtomicSync } from "../atomic-write.ts";
 
 const MAX_LEASE_FILES = 4096;
 
@@ -54,16 +55,9 @@ export function createActiveSessionLease(directory: string): {
         this.dispose();
         return;
       }
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      const temporary = `${filename}.${randomUUID()}.tmp`;
       const record: LeaseRecord = { pid: process.pid, sessionId, path: resolve(path) };
-      try {
-        writeFileSync(temporary, JSON.stringify(record), { encoding: "utf8", mode: 0o600, flag: "wx" });
-        renameSync(temporary, filename);
-        active = true;
-      } finally {
-        rmSync(temporary, { force: true });
-      }
+      writeFileAtomicSync(filename, JSON.stringify(record));
+      active = true;
     },
     dispose(): void {
       if (!active) return;

@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomicSync } from "../atomic-write.ts";
 
 /** A layout file is a few bytes; anything larger is not ours and is ignored. */
 const MAX_LAYOUT_BYTES = 4096;
@@ -52,19 +51,7 @@ export function readStoredSidebarWidth(path: string, min: number, max: number): 
  * file next to the target, then a rename, so a crash never leaves half a file.
  */
 export function writeStoredSidebarWidth(path: string, width: number): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  const fd = openSync(temporary, "wx", 0o600);
-  let opened = true;
-  try {
-    writeFileSync(fd, `${JSON.stringify({ version: 1, sidebarWidth: width })}\n`, { encoding: "utf8" });
-    closeSync(fd);
-    opened = false;
-    renameSync(temporary, path);
-  } finally {
-    if (opened) { try { closeSync(fd); } catch { /* keep the original failure */ } }
-    rmSync(temporary, { force: true });
-  }
+  writeFileAtomicSync(path, `${JSON.stringify({ version: 1, sidebarWidth: width })}\n`);
 }
 
 /**

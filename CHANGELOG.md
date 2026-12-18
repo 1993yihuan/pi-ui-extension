@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.30.3
+
+- Consolidate synchronous exclusive-temp atomic writes into `extensions/atomic-write.ts` (`writeFileAtomicSync`) across sidebar layout persistence, session pins, and active-session leases, ensuring `EEXIST` never removes a foreign temporary file.
+- Consolidate duplicated panel layout hit-testing helpers into `extensions/sidebar/panel.ts` and reuse `errorMessage` from `extensions/i18n.ts`; remove unused `cleanup.tiny` i18n key and empty leftover `extensions/thinking-view/` directory.
+- Strengthen release/code gates: expand `scripts/check-docs.mjs` to cover `CHANGELOG.md`, `extensions/**/*.md`, Pi peer minimum, and documented CI matrix versions; add full i18n placeholder/dead-key checks, `scripts/check-package.test.mjs`, and `scripts/check-hygiene.mjs` (wired into `npm run check`).
+
 ## 1.30.2
 
 - Verify Pi `1.10.0` compatibility, pin the development SDK (`@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`) to `1.10.0`, and keep `peerDependencies` at `>= 1.9.0` for backward compatibility.
