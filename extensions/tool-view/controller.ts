@@ -100,15 +100,56 @@ function compactText(value: unknown, maxLength = 96): string {
 }
 
 function textOutput(result: AnyToolResult): string {
-  return result.content
-    .filter((item): item is Extract<(typeof result.content)[number], { type: "text" }> => item.type === "text")
-    .map((item) => item.text)
-    .join("\n");
+  const content = result.content;
+  if (content.length === 1) {
+    const item = content[0]!;
+    return item.type === "text" ? item.text : "";
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i]!;
+    if (item.type === "text") parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+
+function isAsciiLineWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0d || code === 0x0b || code === 0x0c;
 }
 
 function nonEmptyLineCount(text: string): number {
-  if (!text.trim()) return 0;
-  return text.split("\n").filter((line) => line.trim().length > 0).length;
+  const len = text.length;
+  if (len === 0) return 0;
+  let count = 0;
+  let lineHasNonSpace = false;
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x0a) {
+      if (lineHasNonSpace) {
+        count++;
+        lineHasNonSpace = false;
+      }
+      continue;
+    }
+    if (lineHasNonSpace) continue;
+    if (code <= 0x7f) {
+      if (!isAsciiLineWhitespace(code)) lineHasNonSpace = true;
+    } else if (!/\s/.test(text[i]!)) {
+      lineHasNonSpace = true;
+    }
+  }
+  if (lineHasNonSpace) count++;
+  return count;
+}
+
+function totalLineCount(text: string): number {
+  let count = 1;
+  let pos = text.indexOf("\n");
+  while (pos !== -1) {
+    count++;
+    pos = text.indexOf("\n", pos + 1);
+  }
+  return count;
 }
 
 function itemCount(text: string): number {
@@ -123,9 +164,21 @@ function diffStats(diff: string | undefined): string {
   if (!diff) return "Applied";
   let additions = 0;
   let removals = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-    if (line.startsWith("-") && !line.startsWith("---")) removals++;
+  let start = 0;
+  const len = diff.length;
+  while (start <= len) {
+    const nl = diff.indexOf("\n", start);
+    const end = nl === -1 ? len : nl;
+    if (end > start) {
+      const first = diff.charCodeAt(start);
+      if (first === 0x2b && (end - start < 3 || diff.charCodeAt(start + 1) !== 0x2b || diff.charCodeAt(start + 2) !== 0x2b)) {
+        additions++;
+      } else if (first === 0x2d && (end - start < 3 || diff.charCodeAt(start + 1) !== 0x2d || diff.charCodeAt(start + 2) !== 0x2d)) {
+        removals++;
+      }
+    }
+    if (nl === -1) break;
+    start = nl + 1;
   }
   return `+${additions}/-${removals}`;
 }
@@ -156,7 +209,7 @@ const COMPACT_SPECS: Record<string, CompactToolSpec> = {
       const output = textOutput(result);
       const imageCount = result.content.filter((item) => item.type === "image").length;
       if (imageCount > 0 && !output.trim()) return formatCount(imageCount, "image");
-      return formatCount(output.split("\n").length, "line");
+      return formatCount(totalLineCount(output), "line");
     },
   },
   bash: {
@@ -172,7 +225,7 @@ const COMPACT_SPECS: Record<string, CompactToolSpec> = {
   },
   write: {
     call: (args) => {
-      const lines = typeof args.content === "string" ? args.content.split("\n").length : 0;
+      const lines = typeof args.content === "string" ? totalLineCount(args.content) : 0;
       return {
         title: "write",
         detail: `${compactText(args.path) || "…"}${lines > 0 ? ` · ${formatCount(lines, "line")}` : ""}`,

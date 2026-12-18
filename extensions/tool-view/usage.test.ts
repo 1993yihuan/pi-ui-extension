@@ -324,3 +324,55 @@ test("restores completed tool and MCP counts from a session branch", () => {
 
   assert.deepEqual(toolNamesFromBranch(entries), ["read", "mcp", "codebase-memory-mcp"]);
 });
+
+test("getSnapshot reuses cached object when unchanged, invalidates on mutations, and resolves ambiguous prefixes safely", () => {
+  let servers = ["alpha", "alpha-mcp", "my.srv"];
+  const tracker = createToolUsageTracker([], () => servers);
+  const s1 = tracker.getSnapshot();
+  assert.strictEqual(tracker.getSnapshot(), s1, "repeated snapshot reads without mutation reuse same reference");
+
+  tracker.startExchange();
+  assert.strictEqual(tracker.getSnapshot(), s1, "empty startExchange keeps snapshot stable");
+
+  tracker.record(ended("mcp__my_srv__ping"));
+  const s2 = tracker.getSnapshot();
+  assert.notStrictEqual(s2, s1);
+  assert.deepEqual(s2.counts.filter((c) => c.kind === "mcp"), [
+    { name: "my.srv", kind: "mcp", exchange: 1, session: 1 },
+  ]);
+
+  // Same-id replay must not invalidate the cached snapshot.
+  const id = s2.counts[0] ? "replay-id" : "replay-id";
+  tracker.record({ ...ended("read"), toolCallId: id });
+  const s3 = tracker.getSnapshot();
+  assert.notStrictEqual(s3, s2);
+  tracker.record({ ...ended("read"), toolCallId: id });
+  assert.strictEqual(tracker.getSnapshot(), s3);
+
+  // Longest prefix matches alpha-mcp over alpha (since alpha-mcp shortens to alpha too),
+  // whereas an ambiguous collision between two servers stays unattributed.
+  tracker.record(ended("mcpScript", {
+    mode: "script",
+    calls: [{ operation: "call", path: "alpha-mcp_search", ok: true }],
+  }));
+  const s4 = tracker.getSnapshot();
+  assert.equal(s4.counts.find((c) => c.name === "alpha-mcp")?.session, 1);
+
+  servers = ["team-a", "team-a-mcp"];
+  tracker.resetSession([{
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolName: "mcpScript",
+      details: { mode: "script", calls: [{ operation: "call", path: "team-a_tool" }] },
+    },
+  }], servers);
+  assert.deepEqual(tracker.getSnapshot().counts.filter((c) => c.kind === "mcp"), []);
+
+  servers = ["team-a", "team_a"];
+  tracker.resetSession([{
+    type: "message",
+    message: { role: "toolResult", toolName: "mcp__team_a__search", details: {} },
+  }], servers);
+  assert.deepEqual(tracker.getSnapshot().counts.filter((c) => c.kind === "mcp"), []);
+});

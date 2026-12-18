@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createReadTool, SessionManager } from "@earendil-works/pi-coding-agent";
-import { estimateContext, installContextEstimates } from "./data.ts";
+import { estimateContext, estimateMessageContext, installContextEstimates } from "./data.ts";
 
 const result = (n: number) => ({ role: "toolResult", toolName: "sample_runner", toolCallId: String(n), content: [{ type: "text", text: "x".repeat(n * 4) }], details: { fullOutput: "x".repeat(100000), operations: [{ toolName: "read" }] } });
 const tool = { name: "sample_runner", description: "Execute TypeScript", parameters: createReadTool(process.cwd()).parameters };
@@ -218,4 +218,24 @@ test("a context edit appended after a reuse rebuilds instead of serving the old 
   handlers.get("turn_end")!({}, ctx);
   assert.equal(projections(), base + 2);
   assert.equal(tracker.getSnapshot().total, 1);
+});
+
+test("estimateMessageContext attributes all roles and handles cyclic/typed-array image payloads accurately", () => {
+  const cyclic: any = { role: "assistant", content: [{ type: "thinking", thinking: "abcd" }, { type: "toolCall", name: "read", arguments: { path: "a" } }], usage: { totalTokens: 100 } };
+  cyclic.self = cyclic;
+  const est = estimateMessageContext([
+    { role: "user", content: "1234" },
+    cyclic,
+    { role: "toolResult", toolName: "read", toolCallId: "1", content: [{ type: "text", text: "12345678" }, { type: "image", data: "x" }] },
+    { role: "custom", customType: "note", content: "1234", display: true, timestamp: 1 },
+    { role: "bashExecution", command: "ls", output: "ok", exitCode: 0, cancelled: false, truncated: false, timestamp: 1 },
+    { role: "bashExecution", command: "secret", output: "ignored", exitCode: 0, cancelled: false, truncated: false, excludeFromContext: true, timestamp: 1 },
+    { role: "branchSummary", summary: "branch", fromId: "0", timestamp: 1 },
+    { role: "unknownExtensionRole", content: "1234" },
+  ]);
+  assert.equal(est.counts.Messages, 1 + Math.ceil(("abcd".length + "read".length + JSON.stringify({ path: "a" }).length) / 4));
+  assert.equal(est.counts["Tool Results"], 2);
+  assert.ok(est.counts.Summary > 0);
+  assert.ok(est.counts.Other >= 3); // custom + included bashExecution + unknownExtensionRole
+  assert.equal(est.imagesWire.images, 1);
 });

@@ -266,3 +266,51 @@ test("uses one official renderer resolver without replacing or executing Pi tool
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("compact summary line counting and diff stats match edge inputs accurately", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tool-renderer-counts-"));
+  const resolvers: ToolRendererResolver[] = [];
+  const pi = {
+    registerTool() {},
+    registerToolRenderer(resolver: ToolRendererResolver) { resolvers.push(resolver); },
+    registerMarkdownTransformer() {},
+    getSettings: () => ({}),
+    registerCommand() {},
+    registerShortcut() {},
+    getCommands: () => [],
+    on() {},
+  } as any;
+  const native: ToolRenderers = {
+    renderShell: "default",
+    renderCall: () => new Text("call", 0, 0),
+    renderResult: () => new Text("result", 0, 0),
+  };
+  const renderCompact = (toolName: string, args: unknown, result: any): string => {
+    const resolved = resolvers[0]!(toolName, () => native)!;
+    const comp = resolved.renderResult!(result, { expanded: false, isPartial: false } as any, theme, {
+      state: {}, args, toolCallId: "1", cwd: directory, invalidate() {}, executionStarted: true, isError: false,
+    } as any);
+    return comp.render(120).join("\n");
+  };
+  try {
+    await installToolViewController(pi, { modeFile: join(directory, "mode.json") });
+    assert.match(renderCompact("bash", { command: "ls" }, {
+      content: [{ type: "text", text: "line1\n   \n\u00a0\nline2\n" }, { type: "text", text: "\tline3" }],
+    }), /3 lines/);
+    assert.equal(renderCompact("bash", { command: "true" }, {
+      content: [{ type: "text", text: "   \n\t\n" }],
+    }).trim(), "⎿");
+    assert.match(renderCompact("grep", { pattern: "x", path: "." }, {
+      content: [{ type: "text", text: "   \n\t\n" }],
+    }), /0 matches/);
+    assert.match(renderCompact("read", { path: "a.ts" }, {
+      content: [{ type: "text", text: "a\nb\n" }],
+    }), /3 lines/);
+    assert.match(renderCompact("edit", { path: "a.ts" }, {
+      content: [{ type: "text", text: "ok" }],
+      details: { diff: "--- a.ts\n+++ a.ts\n+added\n++plus\n-removed\n--minus\n" },
+    }), /\+2\/-2/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

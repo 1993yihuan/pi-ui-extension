@@ -152,6 +152,52 @@ export function renderThinkingHeader(options: ThinkingHeaderOptions): string {
   return truncateToWidth(header, Math.max(1, options.width), "…");
 }
 
+function isJsWhitespace(code: number): boolean {
+  return code === 0x20
+    || (code >= 0x09 && code <= 0x0d)
+    || (code >= 0x80 && (
+      code === 0xa0 || code === 0x1680 || (code >= 0x2000 && code <= 0x200a)
+      || code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff
+    ));
+}
+
+function isVisibleLine(line: string): boolean {
+  const len = line.length;
+  if (len === 0) return false;
+  if (!line.includes("\x1b") && !line.includes("\x9b")) return line.trim().length > 0;
+  let i = 0;
+  while (i < len) {
+    const code = line.charCodeAt(i);
+    if (code === 0x1b) {
+      // Fast-skip CSI sequences stripped by pi-tui (ESC [ ... m/G/K/H/J);
+      // incomplete or non-matching sequences fall back to stripTerminalSequences.
+      if (i + 1 < len && line.charCodeAt(i + 1) === 0x5b) {
+        let j = i + 2;
+        let matched = false;
+        while (j < len) {
+          const b = line.charCodeAt(j++);
+          if (b === 0x1b) break;
+          if (b >= 0x40 && b <= 0x7e) {
+            matched = b === 0x6d || b === 0x47 || b === 0x4b || b === 0x48 || b === 0x4a;
+            break;
+          }
+        }
+        if (!matched) return stripTerminalSequences(line).trim().length > 0;
+        i = j;
+        continue;
+      }
+      return stripTerminalSequences(line).trim().length > 0;
+    }
+    if (code === 0x9b) return stripTerminalSequences(line).trim().length > 0;
+    if (isJsWhitespace(code)) {
+      i++;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Prefix every body row with the grey quote bar. Paragraph breaks keep their
  * row and get the bar alone, so the column stays continuous. `indent` shifts
@@ -164,10 +210,9 @@ export function decorateThinkingBody(
   indent = "",
 ): string[] {
   const bar = indent + BODY_BAR;
-  const bareBar = bar.trimEnd();
-  return lines.map((line) => (stripTerminalSequences(line).trim().length > 0
-    ? colors.bar(bar) + line
-    : colors.bar(bareBar)));
+  const styledBar = colors.bar(bar);
+  const styledBareBar = colors.bar(bar.trimEnd());
+  return lines.map((line) => (isVisibleLine(line) ? styledBar + line : styledBareBar));
 }
 
 /** Native message output padding, read defensively from Pi's own Markdown child. */
@@ -189,6 +234,12 @@ export function normalizeOutputPad(value: unknown): number | undefined {
 export class ThinkingBlockView implements Component {
   private titleStart = 0;
   private titleWidth = 0;
+  private cachedDecorated: {
+    readonly rows: readonly string[];
+    readonly safeWidth: number;
+    readonly pad: number;
+    readonly lines: string[];
+  } | undefined;
 
   constructor(private readonly options: ThinkingBlockOptions) {}
 
@@ -199,7 +250,9 @@ export class ThinkingBlockView implements Component {
   render(width: number): string[] {
     const safeWidth = Math.max(1, width);
     const pad = Math.min(this.outputPad(), Math.max(0, safeWidth - 1));
-    const header = " ".repeat(pad) + this.options.header(Math.max(1, safeWidth - pad));
+    const padIndent = pad > 0 ? " ".repeat(pad) : "";
+    const rawHeader = padIndent + this.options.header(Math.max(1, safeWidth - pad));
+    const header = visibleWidth(rawHeader) <= safeWidth ? rawHeader : truncateToWidth(rawHeader, safeWidth, "");
     this.titleStart = pad;
     this.titleWidth = visibleWidth(header);
     const body = this.options.body;
@@ -208,17 +261,52 @@ export class ThinkingBlockView implements Component {
     const bodyWidth = safeWidth - pad * 2 - 2;
     const rows = body.render(Math.max(1, bodyWidth));
     if (rows.length === 0) return [header];
-    // A terminal too narrow for padding + bar falls back to bare, clipped text.
-    const decorated = bodyWidth >= 1
-      ? decorateThinkingBody(rows, this.options.colors, " ".repeat(pad))
-      : rows.map((line) => (stripTerminalSequences(line).trim().length > 0 ? line : ""));
+
+    let decorated: string[];
+    const cached = this.cachedDecorated;
+    if (cached && cached.rows === rows && cached.safeWidth === safeWidth && cached.pad === pad) {
+      decorated = cached.lines;
+    } else {
+      // A terminal too narrow for padding + bar falls back to bare, clipped text.
+      if (bodyWidth >= 1) {
+        const bar = padIndent + BODY_BAR;
+        const styledBar = this.options.colors.bar(bar);
+        const styledBareBar = this.options.colors.bar(bar.trimEnd());
+        const bareFits = pad + 1 <= safeWidth;
+        const maxRowWidth = safeWidth - pad - 2;
+        decorated = new Array<string>(rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]!;
+          if (!isVisibleLine(row)) {
+            decorated[i] = bareFits ? styledBareBar : truncateToWidth(styledBareBar, safeWidth, "");
+          } else if (visibleWidth(row) <= maxRowWidth) {
+            decorated[i] = styledBar + row;
+          } else {
+            decorated[i] = truncateToWidth(styledBar + row, safeWidth, "");
+          }
+        }
+      } else {
+        decorated = new Array<string>(rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]!;
+          if (!isVisibleLine(row)) {
+            decorated[i] = "";
+          } else {
+            decorated[i] = visibleWidth(row) <= safeWidth ? row : truncateToWidth(row, safeWidth, "");
+          }
+        }
+      }
+      this.cachedDecorated = { rows, safeWidth, pad, lines: decorated };
+    }
+
     // The body starts on the row below the title and, when the layout asks for
     // it, ends with exactly one blank row before whatever follows.
-    const lines = this.options.trailingBlank?.() ? [header, ...decorated, ""] : [header, ...decorated];
-    return lines.map((line) => visibleWidth(line) <= safeWidth ? line : truncateToWidth(line, safeWidth, ""));
+    if (this.options.trailingBlank?.()) return [header, ...decorated, ""];
+    return [header, ...decorated];
   }
 
   invalidate(): void {
+    this.cachedDecorated = undefined;
     this.options.body?.invalidate?.();
   }
 

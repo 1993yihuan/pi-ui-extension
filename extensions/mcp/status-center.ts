@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { t, type MessageKey } from "../i18n.ts";
+import { selectLanguage, t, type MessageKey, type UiLanguage } from "../i18n.ts";
 import { validNativeMcpServer } from "./config-validation.ts";
 
 export type McpConnectionState =
@@ -38,37 +38,90 @@ function isEnabled(config: Record<string, unknown>): boolean {
   return config.enabled !== false && config.disabled !== true;
 }
 
+type ConfigCacheEntry = {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly language: UiLanguage;
+  readonly parsed: ParsedConfig;
+  readonly warnings: readonly string[];
+};
+
+const MAX_CONFIG_CACHE_ENTRIES = 32;
+const configCache = new Map<string, ConfigCacheEntry>();
+
 function readConfig(path: string, warnings: string[], scope: "global" | "project"): ParsedConfig {
+  const language = selectLanguage();
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(path);
+  } catch (error) {
+    configCache.delete(path);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(mcpWarning("mcp.warn.read", scope));
+    return { servers: new Map() };
+  }
+  const cached = configCache.get(path);
+  if (
+    cached &&
+    cached.language === language &&
+    cached.dev === st.dev &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    for (const warning of cached.warnings) warnings.push(warning);
+    return cached.parsed;
+  }
+
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch (error) {
+    configCache.delete(path);
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") warnings.push(mcpWarning("mcp.warn.read", scope));
     return { servers: new Map() };
   }
+  const localWarnings: string[] = [];
+  let parsed: ParsedConfig;
   try {
     const config = record(JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw));
     if (!config) throw new Error("invalid configuration shape");
     const servers = config.mcpServers === undefined ? {} : record(config.mcpServers);
     if (!servers) throw new Error("invalid server map");
     if (config.autoEnableCodemode !== undefined && typeof config.autoEnableCodemode !== "boolean") {
-      warnings.push(mcpWarning("mcp.warn.setting", scope));
+      localWarnings.push(mcpWarning("mcp.warn.setting", scope));
     }
     const entries = new Map<string, Record<string, unknown>>();
     for (const [name, value] of Object.entries(servers)) {
       const server = record(value);
       if (!serverName(name) || !server) {
-        warnings.push(mcpWarning("mcp.warn.entry", scope));
+        localWarnings.push(mcpWarning("mcp.warn.entry", scope));
         continue;
       }
       entries.set(name, server);
     }
-    return { servers: entries };
+    parsed = { servers: entries };
   } catch {
     // Never include JSON contents, URLs, command lines, headers or parser excerpts.
-    warnings.push(mcpWarning("mcp.warn.invalid", scope));
-    return { servers: new Map() };
+    localWarnings.push(mcpWarning("mcp.warn.invalid", scope));
+    parsed = { servers: new Map() };
   }
+  for (const warning of localWarnings) warnings.push(warning);
+  if (configCache.size >= MAX_CONFIG_CACHE_ENTRIES) configCache.clear();
+  configCache.set(path, {
+    dev: st.dev,
+    ino: st.ino,
+    size: st.size,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    language,
+    parsed,
+    warnings: localWarnings,
+  });
+  return parsed;
 }
 
 /** Read native Pi global/project MCP configuration without touching credentials or transports. */

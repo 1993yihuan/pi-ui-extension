@@ -133,27 +133,98 @@ function applyTransformers(
   return transformed;
 }
 
-/**
- * Rebuild the native Thinking body without this extension's transformer, so an
- * expanded block keeps Pi's Markdown styling and every other transformer.
- */
-function createBody(
+type BodySlot = {
+  text: string;
+  shape: MarkdownShape;
+  others: readonly MarkdownTransformer[];
+  streaming: boolean;
+  history: MessageHistory;
+  hasTransform: boolean;
+  markdown?: Markdown;
+};
+
+const bodySlots = new WeakMap<AssistantMessageComponent, Map<number, BodySlot>>();
+
+function sameStyle(a?: DefaultTextStyle, b?: DefaultTextStyle): boolean {
+  return a?.color === b?.color && a?.bgColor === b?.bgColor && a?.bold === b?.bold &&
+    a?.italic === b?.italic && a?.strikethrough === b?.strikethrough && a?.underline === b?.underline;
+}
+
+function getBodySlot(
+  component: AssistantMessageComponent,
+  index: number,
   text: string,
   shape: MarkdownShape,
-  transformers: readonly MarkdownTransformer[],
+  others: readonly MarkdownTransformer[],
   streaming: boolean,
-  // Pi hands these to its own Markdown; a rebuilt body must pass them on unchanged.
   history: MessageHistory,
-): Markdown {
-  const style = shape.defaultTextStyle ?? { color: shape.theme.quote, italic: true };
-  const transform = transformers.length === 0
-    ? undefined
-    : (markdown: string, availableWidth: number) =>
+  expandedNow: boolean,
+): BodySlot {
+  let runs = bodySlots.get(component);
+  if (!runs) {
+    runs = new Map<number, BodySlot>();
+    bodySlots.set(component, runs);
+  }
+  const hasTransform = others.length > 0;
+  let slot = runs.get(index);
+  if (!slot) {
+    slot = { text, shape, others, streaming, history, hasTransform };
+    runs.set(index, slot);
+  } else {
+    if (
+      slot.markdown &&
+      (slot.shape.theme !== shape.theme ||
+        !sameStyle(slot.shape.defaultTextStyle, shape.defaultTextStyle) ||
+        slot.hasTransform !== hasTransform)
+    ) {
+      slot.markdown = undefined;
+    }
+    slot.text = text;
+    slot.shape = shape;
+    slot.others = others;
+    slot.streaming = streaming;
+    slot.history = history;
+    slot.hasTransform = hasTransform;
+  }
+  if (!expandedNow) {
+    slot.markdown = undefined;
+  } else if (slot.markdown) {
+    slot.markdown.setText(text);
+  }
+  return slot;
+}
+
+function ensureBodyMarkdown(slot: BodySlot): Markdown {
+  if (slot.markdown) return slot.markdown;
+  const style = slot.shape.defaultTextStyle ?? { color: slot.shape.theme.quote, italic: true };
+  const transform = slot.hasTransform
+    ? (markdown: string, availableWidth: number) =>
       applyTransformers(markdown, {
-        messageType: "assistant-thinking", isStreaming: streaming, availableWidth, ...history,
-      }, transformers);
+        messageType: "assistant-thinking",
+        isStreaming: slot.streaming,
+        availableWidth,
+        ...slot.history,
+      }, slot.others)
+    : undefined;
   // Padding is applied by ThinkingBlockView so the quote bar can sit inside it.
-  return new Markdown(text, 0, 0, shape.theme, style, transform ? { transform } : undefined);
+  slot.markdown = new Markdown(slot.text, 0, 0, slot.shape.theme, style, transform ? { transform } : undefined);
+  return slot.markdown;
+}
+
+/**
+ * Lazy, slot-reusing Thinking body: collapsed blocks never allocate `Markdown`
+ * until expanded, and expanded streaming blocks reuse their `Markdown` instance
+ * so pi-tui's incremental lexer and block cache stay warm.
+ */
+function createLazyBody(slot: BodySlot): Component {
+  return {
+    render(width: number) {
+      return ensureBodyMarkdown(slot).render(width);
+    },
+    invalidate() {
+      slot.markdown?.invalidate();
+    },
+  };
 }
 
 /** Index of the last block of the Thinking run that starts at `startIndex`. */
@@ -179,15 +250,20 @@ function needsTrailingBlank(
 ): boolean {
   // Pi adds a Spacer before the truncation notice after the content loop.
   if (stopReason === "length") return false;
-  const after = content.slice(runEndIndex(content, startIndex) + 1);
-  const visibleAfter = after.some((block) =>
-    (block.type === "text" && (block.text ?? "").trim()) ||
-    (block.type === "thinking" && (block.thinking ?? "").trim()));
-  if (visibleAfter) return false;
+  let firstTool: ThinkingBlockLike | undefined;
+  for (let i = runEndIndex(content, startIndex) + 1; i < content.length; i++) {
+    const block = content[i]!;
+    if ((block.type === "text" && (block.text ?? "").trim()) ||
+        (block.type === "thinking" && (block.thinking ?? "").trim())) {
+      return false;
+    }
+    if (!firstTool && block.type === "toolCall") firstTool = block;
+  }
   // Only the first following tool decides: a third-party tool keeps its own gap.
-  const firstTool = after.find((block) => block.type === "toolCall");
   return firstTool !== undefined && (options.needsToolGap?.(firstTool.name ?? "") ?? false);
 }
+
+const EMPTY_TRANSFORMERS: readonly MarkdownTransformer[] = [];
 
 function decorateRegion(
   component: AssistantMessageComponent,
@@ -210,10 +286,21 @@ function decorateRegion(
   const status = options.status(run.text, streaming);
   // Everything except this extension's transformer still applies to the body.
   const internals = component as unknown as ComponentInternals;
-  const others = (internals.markdownTransformers ?? [])
-    .filter((candidate) => candidate !== transformer);
+  const installedTransformers = internals.markdownTransformers;
+  const others = !installedTransformers || (installedTransformers.length === 1 && installedTransformers[0] === transformer)
+    ? EMPTY_TRANSFORMERS
+    : installedTransformers.filter((candidate) => candidate !== transformer);
   const body = mode !== "hidden"
-    ? createBody(run.text, shape, others, streaming, { messageId: internals.messageId, timestamp: internals.timestamp })
+    ? createLazyBody(getBodySlot(
+      component,
+      index,
+      run.text,
+      shape,
+      others,
+      streaming,
+      { messageId: internals.messageId, timestamp: internals.timestamp },
+      isExpanded(component, index, mode),
+    ))
     : undefined;
   const nativeOnMouse = region.onMouse;
   region.child = new ThinkingBlockView({

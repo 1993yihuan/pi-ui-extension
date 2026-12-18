@@ -167,3 +167,31 @@ test("MCP status center opens a safe read-only detail without leaking secrets", 
   assert.match(details.join("\n"), /Use Pi's built-in \/mcp/);
   assert.doesNotMatch(JSON.stringify({ selected, details }), /token-very-secret|private.invalid/);
 });
+
+test("cached MCP config updates immediately on file modification, deletion, and locale switch", (t) => {
+  const prevLang = process.env.PI_UI_LANG;
+  t.after(() => {
+    if (prevLang === undefined) delete process.env.PI_UI_LANG;
+    else process.env.PI_UI_LANG = prevLang;
+  });
+  withConfigs((agent, project) => {
+    const file = join(agent, "mcp.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: { alpha: { command: "a" } } }));
+    assert.deepEqual(configuredMcpServers(agent, project, false).servers.map((s) => s.name), ["alpha"]);
+
+    // Edit to corrupt JSON, then switch locale, then fix, then delete.
+    writeFileSync(file, "{bad");
+    process.env.PI_UI_LANG = "en";
+    assert.deepEqual(configuredMcpServers(agent, project, false).warnings, ["Invalid global MCP configuration"]);
+    process.env.PI_UI_LANG = "zh";
+    assert.deepEqual(configuredMcpServers(agent, project, false).warnings, ["全局 MCP 配置无效"]);
+
+    writeFileSync(file, JSON.stringify({ mcpServers: { beta: { command: "b" } } }));
+    const fixed = configuredMcpServers(agent, project, false);
+    assert.deepEqual(fixed.warnings, []);
+    assert.deepEqual(fixed.servers.map((s) => s.name), ["beta"]);
+
+    rmSync(file);
+    assert.deepEqual(configuredMcpServers(agent, project, false).servers, []);
+  });
+});

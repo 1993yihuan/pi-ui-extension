@@ -30,12 +30,6 @@ export type ToolUsageTracker = {
 
 type MutableUsageCount = { readonly name: string; readonly kind: ToolUsageKind; readonly scope?: "nested"; count: number };
 type MutableCounts = Map<string, MutableUsageCount>;
-type RecordedExecution = {
-  readonly toolName: string;
-  readonly result: unknown;
-  readonly id?: string;
-  readonly scope: ToolUsageScope;
-};
 type McpScriptCall = {
   readonly operation?: unknown;
   readonly path?: unknown;
@@ -89,37 +83,84 @@ function contextModeServer(toolName: string): string | undefined {
 }
 
 function sanitizedServerName(serverName: string): string {
+  if (/^[A-Za-z0-9_-]*$/.test(serverName)) return serverName;
   return Array.from(serverName, (character) => /^[A-Za-z0-9_-]$/.test(character)
     ? character
     : `_${character.codePointAt(0)!.toString(16)}_`).join("");
 }
 
-function resolveScriptServer(path: string, knownServers: readonly string[]): string | undefined {
-  const matches = knownServers.flatMap((server) => {
+type ServerMatcher = {
+  readonly server: string;
+  readonly nativePrefix: string;
+  readonly scriptPrefixes: readonly string[];
+};
+
+type ServerIndex = {
+  readonly key: string;
+  readonly matchers: readonly ServerMatcher[];
+};
+
+const EMPTY_SERVER_INDEX: ServerIndex = { key: "", matchers: [] };
+
+function buildServerIndex(knownServers: readonly string[]): ServerIndex {
+  if (knownServers.length === 0) return EMPTY_SERVER_INDEX;
+  const matchers: ServerMatcher[] = new Array(knownServers.length);
+  for (let i = 0; i < knownServers.length; i++) {
+    const server = knownServers[i]!;
     const sanitized = sanitizedServerName(server);
     const shortBase = server.replace(/-?mcp$/i, "");
     const short = sanitizedServerName(shortBase || "mcp");
-    return [...new Set([`${sanitized}_`, `${short}_`, `mcp__${sanitized}_`])]
-      .filter((prefix) => path.startsWith(prefix))
-      .map((prefix) => ({ server, prefix }));
-  });
-  const longest = matches.reduce((length, match) => Math.max(length, match.prefix.length), 0);
-  const candidates = new Set(matches.filter((match) => match.prefix.length === longest).map((match) => match.server));
-  return candidates.size === 1 ? [...candidates][0] : undefined;
+    const p1 = `${sanitized}_`;
+    const p2 = `${short}_`;
+    const p3 = `mcp__${sanitized}_`;
+    const scriptPrefixes = p2 === p1 ? [p1, p3] : [p1, p2, p3];
+    matchers[i] = {
+      server,
+      nativePrefix: `mcp__${server.replace(/[^A-Za-z0-9_]/g, "_")}__`,
+      scriptPrefixes,
+    };
+  }
+  return { key: knownServers.join("\0"), matchers };
+}
+
+function resolveScriptServer(path: string, index: ServerIndex): string | undefined {
+  let bestLen = 0;
+  let bestServer: string | undefined;
+  let ambiguous = false;
+  for (let i = 0; i < index.matchers.length; i++) {
+    const matcher = index.matchers[i]!;
+    const prefixes = matcher.scriptPrefixes;
+    for (let j = 0; j < prefixes.length; j++) {
+      const prefix = prefixes[j]!;
+      if (prefix.length < bestLen) continue;
+      if (!path.startsWith(prefix)) continue;
+      if (prefix.length > bestLen) {
+        bestLen = prefix.length;
+        bestServer = matcher.server;
+        ambiguous = false;
+      } else if (matcher.server !== bestServer) {
+        ambiguous = true;
+      }
+    }
+  }
+  return ambiguous ? undefined : bestServer;
 }
 
 /** Pi native MCP tools use mcp__<sanitized-server>__<tool>. Never guess on collisions. */
-function nativeMcpServer(toolName: string, knownServers: readonly string[]): string | undefined {
+function nativeMcpServer(toolName: string, index: ServerIndex): string | undefined {
   if (!toolName.startsWith("mcp__")) return undefined;
-  const matches = knownServers.filter((server) => {
-    const normalized = server.replace(/[^A-Za-z0-9_]/g, "_");
-    return toolName.startsWith(`mcp__${normalized}__`);
-  });
-  return matches.length === 1 ? matches[0] : undefined;
+  let match: string | undefined;
+  for (let i = 0; i < index.matchers.length; i++) {
+    const matcher = index.matchers[i]!;
+    if (!toolName.startsWith(matcher.nativePrefix)) continue;
+    if (match !== undefined) return undefined;
+    match = matcher.server;
+  }
+  return match;
 }
 
-function scriptServers(result: unknown, knownServers: readonly string[]): string[] {
-  const details = asRecord(asRecord(result)?.details);
+function scriptServers(detailsRaw: unknown, index: ServerIndex): string[] {
+  const details = asRecord(detailsRaw);
   if (details?.mode !== "script" || !Array.isArray(details.calls)) return [];
 
   const servers: string[] = [];
@@ -127,7 +168,7 @@ function scriptServers(result: unknown, knownServers: readonly string[]): string
     if (call.operation !== "call") continue;
     const path = nonEmptyString(call.path);
     if (!path) continue;
-    const knownServer = resolveScriptServer(path, knownServers);
+    const knownServer = resolveScriptServer(path, index);
     if (knownServer) {
       servers.push(knownServer);
       continue;
@@ -140,28 +181,21 @@ function scriptServers(result: unknown, knownServers: readonly string[]): string
   return servers;
 }
 
-function directMcpServer(result: unknown): string | undefined {
-  return nonEmptyString(asRecord(asRecord(result)?.details)?.server);
-}
-
-function proxyMcpServer(toolName: string, result: unknown): string | undefined {
-  if (!MCP_PROXY_TOOLS.has(toolName)) return undefined;
-  return directMcpServer(result);
-}
-
-function parseUsage(toolName: string, result: unknown, knownServers: readonly string[]): ParsedUsage {
+function parseUsage(toolName: string, details: unknown, index: ServerIndex): ParsedUsage {
   const topLevelName = toolName.trim() || "tool";
   const contextServer = contextModeServer(topLevelName);
   if (contextServer) return { topLevelName, mcpServers: [contextServer] };
 
-  const nativeServer = nativeMcpServer(topLevelName, knownServers);
+  const nativeServer = nativeMcpServer(topLevelName, index);
   if (nativeServer) return { topLevelName, mcpServers: [nativeServer] };
 
   if (topLevelName === "mcpScript") {
-    return { topLevelName, mcpServers: scriptServers(result, knownServers) };
+    return { topLevelName, mcpServers: scriptServers(details, index) };
   }
 
-  const mcpServer = proxyMcpServer(topLevelName, result);
+  const mcpServer = MCP_PROXY_TOOLS.has(topLevelName)
+    ? nonEmptyString(asRecord(details)?.server)
+    : undefined;
   return { topLevelName, mcpServers: mcpServer ? [mcpServer] : [] };
 }
 
@@ -170,60 +204,52 @@ function snapshotCounts(exchangeCounts: MutableCounts, sessionCounts: MutableCou
     count.kind === "mcp" ? 2 : count.scope === "nested" ? 1 : 0;
   // A finished event may precede its parent result being persisted. Always
   // include live-only rows even when session counts were just rebuilt.
-  const keys = new Set([...sessionCounts.keys(), ...exchangeCounts.keys()]);
-  return Object.freeze({
-    counts: Object.freeze(
-      [...keys].map((key) => {
-        const entry = sessionCounts.get(key) ?? exchangeCounts.get(key)!;
-        return Object.freeze({
-          name: entry.name,
-          kind: entry.kind,
-          ...(entry.scope ? { scope: entry.scope } : {}),
-          exchange: exchangeCounts.get(key)?.count ?? 0,
-          session: sessionCounts.get(key)?.count ?? 0,
-        });
-      }).sort((left, right) =>
-        groupOrder(left) - groupOrder(right) ||
-        right.exchange - left.exchange ||
-        right.session - left.session ||
-        left.name.localeCompare(right.name)),
-    ),
-  });
+  const rows: ToolUsageCount[] = [];
+  for (const [key, entry] of sessionCounts) {
+    rows.push(Object.freeze({
+      name: entry.name,
+      kind: entry.kind,
+      ...(entry.scope ? { scope: entry.scope } : {}),
+      exchange: exchangeCounts.get(key)?.count ?? 0,
+      session: entry.count,
+    }));
+  }
+  for (const [key, entry] of exchangeCounts) {
+    if (sessionCounts.has(key)) continue;
+    rows.push(Object.freeze({
+      name: entry.name,
+      kind: entry.kind,
+      ...(entry.scope ? { scope: entry.scope } : {}),
+      exchange: entry.count,
+      session: 0,
+    }));
+  }
+  rows.sort((left, right) =>
+    groupOrder(left) - groupOrder(right) ||
+    right.exchange - left.exchange ||
+    right.session - left.session ||
+    left.name.localeCompare(right.name));
+  return Object.freeze({ counts: Object.freeze(rows) });
 }
 
+type RecordedExecution = {
+  readonly toolName: string;
+  readonly details: unknown;
+  readonly id?: string;
+  readonly scope: ToolUsageScope;
+};
+
 /** Rehydrate only bounded, persisted call metadata; never read arguments or output. */
-function nestedExecutions(raw: unknown): RecordedExecution[] {
+function pushNestedExecutions(raw: unknown, out: RecordedExecution[]): void {
   const calls = asRecord(raw)?.calls;
-  if (!Array.isArray(calls)) return [];
-  const executions: RecordedExecution[] = [];
+  if (!Array.isArray(calls)) return;
   for (const rawCall of calls) {
     const call = asRecord(rawCall);
     const toolName = nonEmptyString(call?.name);
     if (!toolName) continue;
-    executions.push({
-      toolName, result: undefined, scope: "nested",
-      ...(nonEmptyString(call?.id) ? { id: nonEmptyString(call?.id) } : {}),
-    });
+    const id = nonEmptyString(call?.id);
+    out.push({ toolName, details: undefined, scope: "nested", ...(id ? { id } : {}) });
   }
-  return executions;
-}
-
-function branchExecutions(entries: readonly unknown[]): RecordedExecution[] {
-  const executions: RecordedExecution[] = [];
-  for (const value of entries) {
-    const entry = asRecord(value);
-    if (entry?.type !== "message") continue;
-    const message = asRecord(entry.message);
-    if (message?.role !== "toolResult") continue;
-    const toolName = nonEmptyString(message.toolName);
-    if (!toolName) continue;
-    executions.push({
-      toolName, scope: "direct", result: { details: message.details },
-      ...(nonEmptyString(message.toolCallId) ? { id: nonEmptyString(message.toolCallId) } : {}),
-    });
-    executions.push(...nestedExecutions(message.nestedCalls));
-  }
-  return executions;
 }
 
 export function createToolUsageTracker(
@@ -234,10 +260,19 @@ export function createToolUsageTracker(
   let sessionCounts: MutableCounts = new Map();
   let exchangeExecutions: RecordedExecution[] = [];
   let recordedIds = new Set<string>();
+  let cachedSnapshot: ToolUsageSnapshot | undefined;
+  let cachedIndex: ServerIndex = EMPTY_SERVER_INDEX;
   for (const name of initialToolNames) increment(sessionCounts, name, "tool");
 
-  const recordExecution = (counts: MutableCounts, execution: RecordedExecution, knownServers: readonly string[]): void => {
-    const usage = parseUsage(execution.toolName, execution.result, knownServers);
+  const getServerIndex = (servers: Iterable<string>): ServerIndex => {
+    const list = Array.isArray(servers) ? servers as readonly string[] : [...servers];
+    if (list.length === 0) return EMPTY_SERVER_INDEX;
+    const key = list.join("\0");
+    if (cachedIndex.key !== key) cachedIndex = buildServerIndex(list);
+    return cachedIndex;
+  };
+  const recordExecution = (counts: MutableCounts, execution: RecordedExecution, index: ServerIndex): void => {
+    const usage = parseUsage(execution.toolName, execution.details, index);
     if (usage.topLevelName) increment(counts, usage.topLevelName, "tool", execution.scope);
     for (const server of usage.mcpServers) increment(counts, server, "mcp");
   };
@@ -253,20 +288,50 @@ export function createToolUsageTracker(
 
   return {
     startExchange(): void {
+      if (exchangeCounts.size > 0 || exchangeExecutions.length > 0) cachedSnapshot = undefined;
       exchangeCounts = new Map();
       exchangeExecutions = [];
     },
     resetSession(entries, mcpServerNames = getMcpServerNames(), options = {}): void {
-      const knownServers = [...mcpServerNames];
-      const fromBranch = unique(branchExecutions(entries));
-      const branchIds = new Set(fromBranch.flatMap((execution) => execution.id ? [execution.id] : []));
+      const index = getServerIndex(mcpServerNames);
+      const branchIds = new Set<string>();
       sessionCounts = new Map();
-      for (const execution of fromBranch) recordExecution(sessionCounts, execution, knownServers);
+      for (let i = 0; i < entries.length; i++) {
+        const entry = asRecord(entries[i]);
+        if (entry?.type !== "message") continue;
+        const message = asRecord(entry.message);
+        if (message?.role !== "toolResult") continue;
+        const toolName = nonEmptyString(message.toolName);
+        if (!toolName) continue;
+        const id = nonEmptyString(message.toolCallId);
+        if (!id || !branchIds.has(id)) {
+          if (id) branchIds.add(id);
+          const details = toolName === "mcpScript" || MCP_PROXY_TOOLS.has(toolName) ? message.details : undefined;
+          recordExecution(sessionCounts, { toolName, details, scope: "direct", ...(id ? { id } : {}) }, index);
+        }
+        const rawNested = message.nestedCalls;
+        if (rawNested !== undefined) {
+          const calls = asRecord(rawNested)?.calls;
+          if (Array.isArray(calls)) {
+            for (let j = 0; j < calls.length; j++) {
+              const call = asRecord(calls[j]);
+              const nestedName = nonEmptyString(call?.name);
+              if (!nestedName) continue;
+              const nestedId = nonEmptyString(call?.id);
+              if (nestedId) {
+                if (branchIds.has(nestedId)) continue;
+                branchIds.add(nestedId);
+              }
+              recordExecution(sessionCounts, { toolName: nestedName, details: undefined, scope: "nested", ...(nestedId ? { id: nestedId } : {}) }, index);
+            }
+          }
+        }
+      }
       if (options.preserveExchange === true) {
         exchangeCounts = new Map();
         for (const execution of unique(exchangeExecutions)) {
-          recordExecution(exchangeCounts, execution, knownServers);
-          if (!execution.id || !branchIds.has(execution.id)) recordExecution(sessionCounts, execution, knownServers);
+          recordExecution(exchangeCounts, execution, index);
+          if (!execution.id || !branchIds.has(execution.id)) recordExecution(sessionCounts, execution, index);
           if (execution.id) branchIds.add(execution.id);
         }
       } else {
@@ -274,29 +339,36 @@ export function createToolUsageTracker(
         exchangeExecutions = [];
       }
       recordedIds = branchIds;
+      cachedSnapshot = undefined;
     },
     record(event): void {
-      const knownServers = [...getMcpServerNames()];
+      const index = getServerIndex(getMcpServerNames());
+      const toolId = nonEmptyString(event.toolCallId);
       const executions: RecordedExecution[] = [{
         toolName: event.toolName,
-        result: event.result,
+        details: event.toolName === "mcpScript" || MCP_PROXY_TOOLS.has(event.toolName)
+          ? asRecord(event.result)?.details
+          : undefined,
         scope: nonEmptyString(event.parentToolCallId) ? "nested" : "direct",
-        ...(nonEmptyString(event.toolCallId) ? { id: nonEmptyString(event.toolCallId) } : {}),
+        ...(toolId ? { id: toolId } : {}),
       }];
       // Some integrations attach nestedCalls directly to the end result.
       // The normal Pi event path emits each nested call separately; IDs
       // prevent re-counting the same call when its parent also reports it.
-      if (!event.parentToolCallId) executions.push(...nestedExecutions(asRecord(event.result)?.nestedCalls));
+      if (!event.parentToolCallId) pushNestedExecutions(asRecord(event.result)?.nestedCalls, executions);
+      let changed = false;
       for (const execution of executions) {
         if (execution.id && recordedIds.has(execution.id)) continue;
         if (execution.id) recordedIds.add(execution.id);
         exchangeExecutions.push(execution);
-        recordExecution(exchangeCounts, execution, knownServers);
-        recordExecution(sessionCounts, execution, knownServers);
+        recordExecution(exchangeCounts, execution, index);
+        recordExecution(sessionCounts, execution, index);
+        changed = true;
       }
+      if (changed) cachedSnapshot = undefined;
     },
     getSnapshot(): ToolUsageSnapshot {
-      return snapshotCounts(exchangeCounts, sessionCounts);
+      return (cachedSnapshot ??= snapshotCounts(exchangeCounts, sessionCounts));
     },
   };
 }
@@ -306,14 +378,31 @@ type UsageName = { readonly name: string; readonly kind: ToolUsageKind };
 /** Reconstruct both direct results and persisted Pi nestedCalls from the active branch. */
 function usageCountsFromBranch(entries: readonly unknown[], mcpServerNames: Iterable<string> = []): UsageName[] {
   const counts: UsageName[] = [];
-  const knownServers = [...mcpServerNames];
+  const index = buildServerIndex([...mcpServerNames]);
   const seen = new Set<string>();
-  for (const execution of branchExecutions(entries)) {
+  const executions: RecordedExecution[] = [];
+  for (const value of entries) {
+    const entry = asRecord(value);
+    if (entry?.type !== "message") continue;
+    const message = asRecord(entry.message);
+    if (message?.role !== "toolResult") continue;
+    const toolName = nonEmptyString(message.toolName);
+    if (!toolName) continue;
+    const id = nonEmptyString(message.toolCallId);
+    executions.push({
+      toolName,
+      scope: "direct",
+      details: message.details,
+      ...(id ? { id } : {}),
+    });
+    pushNestedExecutions(message.nestedCalls, executions);
+  }
+  for (const execution of executions) {
     if (execution.id && seen.has(execution.id)) continue;
     if (execution.id) seen.add(execution.id);
-    const usage = parseUsage(execution.toolName, execution.result, knownServers);
+    const usage = parseUsage(execution.toolName, execution.details, index);
     if (usage.topLevelName) counts.push({ name: usage.topLevelName, kind: "tool" });
-    counts.push(...usage.mcpServers.map((name) => ({ name, kind: "mcp" as const })));
+    for (const name of usage.mcpServers) counts.push({ name, kind: "mcp" });
   }
   return counts;
 }

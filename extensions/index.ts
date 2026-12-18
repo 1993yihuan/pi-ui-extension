@@ -122,14 +122,22 @@ export default async function piUiExtension(pi: ExtensionAPI): Promise<void> {
     loadSessionRows,
     isLeaseHealthy: () => activeLeaseHealthy,
   });
-  const getMcpServerNames = () => mcpResources.map((server) => server.name);
+  let mcpServerNames: readonly string[] = [];
+  const getMcpServerNames = () => mcpServerNames;
+  const sameNames = (left: readonly string[], right: readonly string[]): boolean =>
+    left.length === right.length && left.every((name, index) => name === right[index]);
   const updateMcpStatus = (): void => {
+    const prevNames = mcpServerNames;
     mcpStatus = buildMcpStatusSnapshot(getAgentDir(), mcpCwd, mcpTrusted, registeredServers, liveMcpServers);
     mcpResources = mcpStatus.servers
       .filter((server) => server.enabled)
       .map((server) => ({ name: server.name, description: describeMcpStatus(server) }));
-    const branch = getCurrentBranch?.();
-    if (branch) toolUsage?.resetSession(branch, getMcpServerNames(), { preserveExchange: true });
+    const nextNames = mcpResources.map((server) => server.name);
+    mcpServerNames = nextNames;
+    if (!sameNames(prevNames, nextNames)) {
+      const branch = getCurrentBranch?.();
+      if (branch) toolUsage?.resetSession(branch, nextNames, { preserveExchange: true });
+    }
     sidebar?.refresh();
   };
   const unsubscribeMcpStatus = pi.events.on("pi-mcp-adapter/status/v1", (value) => {

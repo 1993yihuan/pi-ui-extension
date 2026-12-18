@@ -159,7 +159,11 @@ export function createActivityTracker(cwd: string, onChange: () => void): Activi
   let activeTools = new Map<string, ToolActivity>();
   let recentTools: ToolActivity[] = [];
   let completedCount = 0, failedCount = 0, cancelledCount = 0, aborted = false;
-  const notify = (): void => onChange();
+  let cachedSnapshot: RunActivitySnapshot | undefined;
+  const notify = (): void => {
+    cachedSnapshot = undefined;
+    onChange();
+  };
   const at = (now?: number): number => Math.max(0, Number.isFinite(now) ? Math.trunc(now as number) : Date.now());
   const turnNo = (index: number): number => Math.max(0, Number.isFinite(index) ? Math.trunc(index) : 0) + 1;
   const updateCurrentTurn = (update: (turn: TurnActivity) => TurnActivity): void => {
@@ -254,11 +258,25 @@ export function createActivityTracker(cwd: string, onChange: () => void): Activi
       activeTools = new Map(); recentTools = []; completedCount = 0; failedCount = 0; cancelledCount = 0; aborted = false; notify();
     },
     getSnapshot(): RunActivitySnapshot {
-      return Object.freeze({ phase, ...(aborted ? { aborted: true } : {}), ...(turnNumber === undefined ? {} : { turnNumber }), ...(startedAt === undefined ? {} : { startedAt }),
-        ...(durationMs === undefined ? {} : { durationMs }), ...(performance ? { performance: snapshotPerformance() } : {}),
-        ...(averagePerformance() ? { averagePerformance: averagePerformance() } : {}),
+      if (cachedSnapshot) return cachedSnapshot;
+      const snapPerformance = snapshotPerformance();
+      const avgPerformance = averagePerformance();
+      cachedSnapshot = Object.freeze({
+        phase,
+        ...(aborted ? { aborted: true } : {}),
+        ...(turnNumber === undefined ? {} : { turnNumber }),
+        ...(startedAt === undefined ? {} : { startedAt }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(snapPerformance ? { performance: snapPerformance } : {}),
+        ...(avgPerformance ? { averagePerformance: avgPerformance } : {}),
         turns: Object.freeze(turns.map((turn) => Object.freeze({ ...turn, tools: Object.freeze([...turn.tools]) }))),
-        activeTools: Object.freeze([...activeTools.values()]), recentTools: Object.freeze([...recentTools]), completedCount, failedCount, cancelledCount });
+        activeTools: Object.freeze([...activeTools.values()]),
+        recentTools: Object.freeze([...recentTools]),
+        completedCount,
+        failedCount,
+        cancelledCount,
+      });
+      return cachedSnapshot;
     },
   };
 }

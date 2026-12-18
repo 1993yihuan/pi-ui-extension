@@ -269,3 +269,50 @@ test("the fallback transformer keeps Compact collapsed to the title in every sta
     }
   }
 });
+
+test("ThinkingBlockView handles ANSI-only blank rows, re-renders on invalidate/width, and honors trailingBlank", () => {
+  let rows = ["\x1b[31mhello\x1b[0m", "\x1b[0m", "\x1b[39m   \x1b[0m", "\x1b[32mworld\x1b[0m"];
+  let renders = 0;
+  let trailing = false;
+  const view = new ThinkingBlockView({
+    header: () => "+ Thought",
+    outputPad: 1,
+    body: {
+      render() { renders++; return rows; },
+      invalidate() {},
+    },
+    colors: PLAIN,
+    expanded: () => true,
+    toggleable: () => true,
+    onToggle() {},
+    trailingBlank: () => trailing,
+  });
+
+  const first = view.render(40).map(stripTerminalSequences);
+  assert.deepEqual(first, [" + Thought", " │ hello", " │", " │", " │ world"]);
+  assert.equal(renders, 1);
+
+  trailing = true;
+  assert.deepEqual(view.render(40).map(stripTerminalSequences), [" + Thought", " │ hello", " │", " │", " │ world", ""]);
+
+  rows = ["\x1b[31mupdated\x1b[0m"];
+  view.invalidate();
+  trailing = false;
+  assert.deepEqual(view.render(40).map(stripTerminalSequences), [" + Thought", " │ updated"]);
+
+  // Unicode whitespace inside CSI and incomplete/non-SGR CSI must match stripTerminalSequences().trim()
+  rows = [
+    "\x1b[36m\u00a0\u1680\u2003\u2028\u202f\u205f\u3000\ufeff\x1b[0m",
+    "\x1b[38;2",
+    "\x1b[",
+    "\x1b[1A",
+  ];
+  view.invalidate();
+  assert.deepEqual(view.render(40), [
+    " + Thought",
+    " │",
+    " │ \x1b[38;2",
+    " │ \x1b[",
+    " │ \x1b[1A",
+  ]);
+});

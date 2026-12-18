@@ -116,6 +116,16 @@ export class ToolViewPanel implements Component {
   private pressedMode: ToolViewMode | undefined;
   private disposed = false;
   private readonly uninstallInput: () => void;
+  private cachedRender: {
+    readonly width: number;
+    readonly renderWidth: number;
+    readonly mode: ToolViewMode | undefined;
+    readonly pressedMode: ToolViewMode | undefined;
+    readonly usage: ToolUsageSnapshot | undefined;
+    readonly counts: readonly ToolUsageCount[] | undefined;
+    readonly showBottomBorder: boolean;
+    readonly lines: string[];
+  } | undefined;
 
   constructor(
     private readonly theme: Theme,
@@ -202,8 +212,24 @@ export class ToolViewPanel implements Component {
 
   render(width: number): string[] {
     const renderWidth = Math.max(1, Math.min(width, this.options.getDesiredWidth()));
-    const contentWidth = Math.max(1, renderWidth - 4);
     const currentMode = this.options.getMode();
+    const usage = this.options.getUsage();
+    const counts = usage?.counts;
+    const showBottomBorder = this.options.showBottomBorder !== false;
+    const cached = this.cachedRender;
+    if (
+      cached &&
+      cached.width === width &&
+      cached.renderWidth === renderWidth &&
+      cached.mode === currentMode &&
+      cached.pressedMode === this.pressedMode &&
+      (cached.usage === usage || cached.counts === counts) &&
+      cached.showBottomBorder === showBottomBorder
+    ) {
+      return cached.lines;
+    }
+
+    const contentWidth = Math.max(1, renderWidth - 4);
     const items = modeItems(contentWidth, currentMode);
     let cursor = 0;
     const modeRow = items.map(({ mode, start, text }) => {
@@ -215,30 +241,41 @@ export class ToolViewPanel implements Component {
         clipped,
       );
     }).join("");
-    const usage = this.options.getUsage();
-    const grouped = groupUsageCounts(usage?.counts ?? []);
-    const direct = grouped.tool.filter((count) => count.scope !== "nested");
-    const nested = grouped.tool.filter((count) => count.scope === "nested");
-    const all = sectionTotal(grouped.tool); // MCP rows attribute existing calls, not extra executions.
+    const rawCounts = counts ?? [];
+    const direct: ToolUsageCount[] = [];
+    const nested: ToolUsageCount[] = [];
+    const mcp: ToolUsageCount[] = [];
+    let runTotal = 0;
+    let sessionTotalCount = 0;
+    for (const count of rawCounts) {
+      if (count.kind === "mcp") {
+        mcp.push(count);
+      } else {
+        runTotal += count.exchange;
+        sessionTotalCount += count.session;
+        if (count.scope === "nested") nested.push(count);
+        else direct.push(count);
+      }
+    }
     const usageRows: string[] = [
       alignedRow(this.theme, colored(this.theme, "dim", "RUN"), colored(this.theme, "dim", "TOTAL"), contentWidth),
       alignedRow(
         this.theme,
-        colored(this.theme, all.run > 0 ? "success" : "muted", String(all.run)),
-        colored(this.theme, "text", String(all.total)),
+        colored(this.theme, runTotal > 0 ? "success" : "muted", String(runTotal)),
+        colored(this.theme, "text", String(sessionTotalCount)),
         contentWidth,
       ),
     ];
-    const appendGroup = (kind: "direct" | "nested" | "mcp", counts: readonly ToolUsageCount[]): void => {
-      if (counts.length === 0) return;
+    const appendGroup = (kind: "direct" | "nested" | "mcp", groupCounts: readonly ToolUsageCount[]): void => {
+      if (groupCounts.length === 0) return;
       usageRows.push(separator(this.theme, contentWidth));
       usageRows.push(panelContent(
         this.theme,
-        colored(this.theme, "accent", sectionLabel(kind, counts.length, contentWidth)),
+        colored(this.theme, "accent", sectionLabel(kind, groupCounts.length, contentWidth)),
         "dim",
         contentWidth,
       ));
-      for (const count of counts) {
+      for (const count of groupCounts) {
         const prefix = kind === "mcp" ? "  " : "";
         const name = colored(this.theme, "dim", prefix) +
           colored(this.theme, count.exchange > 0 ? "text" : "muted", count.name);
@@ -252,20 +289,33 @@ export class ToolViewPanel implements Component {
     };
     appendGroup("direct", direct);
     appendGroup("nested", nested);
-    appendGroup("mcp", grouped.mcp);
+    appendGroup("mcp", mcp);
 
     // Mode explanation lives with "Tool View: ..." in the main status/notification.
-    const lines = [
+    const rawLines = [
       panelTop(this.theme, "VIEW", renderWidth),
       panelContent(this.theme, modeRow, "dim", contentWidth),
       flushSeparator(this.theme, renderWidth),
       ...usageRows,
     ];
-    if (this.options.showBottomBorder !== false) lines.push(panelBottom(this.theme, renderWidth));
-    return lines.map((line) => truncateToWidth(line, renderWidth, ""));
+    if (showBottomBorder) rawLines.push(panelBottom(this.theme, renderWidth));
+    const lines = rawLines.map((line) => truncateToWidth(line, renderWidth, ""));
+    this.cachedRender = {
+      width,
+      renderWidth,
+      mode: currentMode,
+      pressedMode: this.pressedMode,
+      usage,
+      counts,
+      showBottomBorder,
+      lines,
+    };
+    return lines;
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cachedRender = undefined;
+  }
 
   dispose(): void {
     if (this.disposed) return;

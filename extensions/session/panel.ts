@@ -7,7 +7,7 @@ import {
   type TUI,
   type TuiInputListener,
 } from "@earendil-works/pi-tui";
-import { t } from "../i18n.ts";
+import { selectLanguage, t, type UiLanguage } from "../i18n.ts";
 import {
   findComponentLayoutBox,
   panelBottom,
@@ -179,6 +179,24 @@ export class SessionPanel implements Component {
   private refreshPressed = false;
   private pressedTarget: SessionActionTarget | undefined;
   private readonly uninstallInput: () => void;
+  private cachedRender: {
+    readonly width: number;
+    readonly renderWidth: number;
+    readonly language: UiLanguage;
+    readonly sessions: readonly SessionListItem[];
+    readonly unavailable: number;
+    readonly loading: boolean;
+    readonly error: string | undefined;
+    readonly loadInFlight: boolean;
+    readonly pressedTargetId: string | undefined;
+    readonly pressedResource: ResourceButtonId | undefined;
+    readonly clearPressed: boolean;
+    readonly managePressed: boolean;
+    readonly enablePin: boolean;
+    readonly showManager: boolean;
+    readonly relTimes: string[];
+    readonly lines: string[];
+  } | undefined;
 
   constructor(
     private readonly theme: Theme,
@@ -485,14 +503,50 @@ export class SessionPanel implements Component {
 
   render(width: number): string[] {
     const renderWidth = Math.max(1, Math.min(width, this.options.getDesiredWidth()));
-    const contentWidth = Math.max(1, renderWidth - 4);
+    const language = selectLanguage();
     const now = this.options.now?.() ?? Date.now();
     const rows = this.visibleSessions();
+    const enablePin = Boolean(this.options.onTogglePin);
+    const showManager = Boolean(this.options.onOpenManager);
+    const pressedTargetId = this.pressedTarget?.session.id;
+
+    const cached = this.cachedRender;
+    let relTimesMatch = false;
+    if (
+      cached &&
+      cached.width === width &&
+      cached.renderWidth === renderWidth &&
+      cached.language === language &&
+      cached.sessions === this.sessions &&
+      cached.unavailable === this.unavailable &&
+      cached.loading === this.loading &&
+      cached.error === this.error &&
+      cached.loadInFlight === this.loadInFlight &&
+      cached.pressedTargetId === pressedTargetId &&
+      cached.pressedResource === this.pressedResource &&
+      cached.clearPressed === this.clearPressed &&
+      cached.managePressed === this.managePressed &&
+      cached.enablePin === enablePin &&
+      cached.showManager === showManager &&
+      cached.relTimes.length === rows.length
+    ) {
+      relTimesMatch = true;
+      for (let i = 0; i < rows.length; i++) {
+        if (formatRelativeTime(rows[i]!.modified, now) !== cached.relTimes[i]) {
+          relTimesMatch = false;
+          break;
+        }
+      }
+    }
+    if (relTimesMatch && cached) return cached.lines;
+
+    const contentWidth = Math.max(1, renderWidth - 4);
+    const relTimes = rows.map((session) => formatRelativeTime(session.modified, now));
     const body: string[] = rows.length > 0
       ? rows.map((session) => panelContent(
           this.theme,
-          formatSessionRow(session, contentWidth, now, Boolean(this.options.onTogglePin)),
-          this.pressedTarget?.session.id === session.id
+          formatSessionRow(session, contentWidth, now, enablePin),
+          pressedTargetId === session.id
             ? "warning"
             : session.current
               ? "accent"
@@ -524,16 +578,38 @@ export class SessionPanel implements Component {
     const resourceRow = panelContent(this.theme, buttonRow, "accent", contentWidth);
 
     const divider = this.theme.fg("dim", `├${"─".repeat(Math.max(1, renderWidth - 2))}┤`);
-    return [
-      renderSessionTitleRow(this.theme, this.loading || this.loadInFlight ? "SESSIONS …" : this.error || this.unavailable > 0 ? "SESSIONS ⚠" : "SESSIONS ↻", renderWidth, this.clearPressed, this.managePressed, Boolean(this.options.onOpenManager)),
+    const lines = [
+      renderSessionTitleRow(this.theme, this.loading || this.loadInFlight ? "SESSIONS …" : this.error || this.unavailable > 0 ? "SESSIONS ⚠" : "SESSIONS ↻", renderWidth, this.clearPressed, this.managePressed, showManager),
       ...body,
       divider,
       resourceRow,
       panelBottom(this.theme, renderWidth),
     ].map((line) => truncateToWidth(line, renderWidth, ""));
+
+    this.cachedRender = {
+      width,
+      renderWidth,
+      language,
+      sessions: this.sessions,
+      unavailable: this.unavailable,
+      loading: this.loading,
+      error: this.error,
+      loadInFlight: this.loadInFlight,
+      pressedTargetId,
+      pressedResource: this.pressedResource,
+      clearPressed: this.clearPressed,
+      managePressed: this.managePressed,
+      enablePin,
+      showManager,
+      relTimes,
+      lines,
+    };
+    return lines;
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cachedRender = undefined;
+  }
 
   dispose(): void {
     if (this.disposed) return;

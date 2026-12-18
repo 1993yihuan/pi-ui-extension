@@ -1,5 +1,4 @@
 import { open, readdir, stat, type FileHandle } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { SessionFileSnapshot } from "./safety.ts";
@@ -51,6 +50,37 @@ function previewUserContent(content: unknown): string {
   return limitTitle(preview);
 }
 
+const MSG_ENTRY_PREFIX = Buffer.from('{"type":"message",');
+const MSG_ROLE_KEY = Buffer.from('"message":{"role":"');
+const ROLE_TOOL_RESULT = Buffer.from('toolResult"');
+const ROLE_ASSISTANT_CONTENT = Buffer.from('assistant","content":');
+const ROLE_USER_CONTENT = Buffer.from('user","content":');
+const TRAILING_TIMESTAMP_KEY = Buffer.from(',"timestamp":');
+
+/** Extract trailing `,"timestamp":<digits>}}` without allocating strings; returns NaN on any mismatch. */
+function extractTrailingTimestamp(buf: Buffer, start: number, end: number): number {
+  if (end - start < TRAILING_TIMESTAMP_KEY.length + 3) return NaN;
+  if (buf[end - 1] !== 0x7d || buf[end - 2] !== 0x7d) return NaN;
+  let pos = end - 3;
+  let digits = 0;
+  while (pos >= start && buf[pos]! >= 0x30 && buf[pos]! <= 0x39) {
+    digits++;
+    pos--;
+  }
+  if (digits === 0 || digits > 15) return NaN;
+  if (digits > 1 && buf[pos + 1] === 0x30) return NaN;
+  const keyStart = pos - TRAILING_TIMESTAMP_KEY.length + 1;
+  if (keyStart < start) return NaN;
+  if (buf.compare(TRAILING_TIMESTAMP_KEY, 0, TRAILING_TIMESTAMP_KEY.length, keyStart, pos + 1) !== 0) return NaN;
+  let value = 0;
+  for (let i = pos + 1; i <= end - 3; i++) value = value * 10 + (buf[i]! - 0x30);
+  return value;
+}
+
+function bufferStartsWithAt(buf: Buffer, offset: number, end: number, needle: Buffer): boolean {
+  return offset + needle.length <= end && buf.compare(needle, 0, needle.length, offset, offset + needle.length) === 0;
+}
+
 /**
  * A sidebar needs summaries, not the SDK list's concatenation of every message body.
  * I/O failures propagate so the caller can keep the last good summary instead of
@@ -61,35 +91,127 @@ async function readSummary(path: string, expected: SessionFileSnapshot): Promise
   try {
     file = await open(path, "r");
     if (!sameFile(await file.stat(), expected)) return undefined;
-    const input = file.createReadStream({ autoClose: false });
-    const lines = createInterface({ input, crlfDelay: Infinity });
+    const input = file.createReadStream({
+      autoClose: false,
+      highWaterMark: Math.min(Math.max(expected.size + 1, 4096), 262144),
+    });
     let header: Record<string, unknown> | undefined;
     let name: string | undefined;
     let firstMessage = "";
     let userPromptCount = 0;
     let lastActivity: number | undefined;
-    try {
-      for await (const line of lines) {
-        let entry: Record<string, unknown> | undefined;
-        try { entry = record(JSON.parse(line)); } catch { continue; }
-        if (!entry) continue;
-        if (!header) {
-          if (entry.type !== "session" || typeof entry.id !== "string") return undefined;
-          header = entry;
-          continue;
-        }
-        if (entry.type === "session_info") name = typeof entry.name === "string" ? limitTitle(entry.name.trim()) || undefined : undefined;
-        if (entry.type !== "message") continue;
-        const message = record(entry.message);
-        if (message?.role === "user") userPromptCount++;
-        if (!message || (message.role !== "user" && message.role !== "assistant") || !("content" in message)) continue;
-        const timestamp = typeof message.timestamp === "number" ? message.timestamp
-          : typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
-        if (Number.isFinite(timestamp)) lastActivity = Math.max(lastActivity ?? 0, timestamp);
-        if (!firstMessage && message.role === "user") {
-          firstMessage = previewUserContent(message.content);
+    let invalidHeader = false;
+
+    const processLine = (buf: Buffer, rawStart: number, rawEnd: number): void => {
+      if (invalidHeader) return;
+      let end = rawEnd;
+      if (end > rawStart && buf[end - 1] === 0x0d) end--;
+      if (end <= rawStart) return;
+
+      if (header && end - rawStart > 40 && buf[end - 1] === 0x7d && bufferStartsWithAt(buf, rawStart, end, MSG_ENTRY_PREFIX)) {
+        const head = buf.subarray(rawStart, Math.min(end, rawStart + 240));
+        const roleKeyIndex = head.indexOf(MSG_ROLE_KEY);
+        if (roleKeyIndex !== -1) {
+          const roleStart = roleKeyIndex + MSG_ROLE_KEY.length;
+          if (bufferStartsWithAt(head, roleStart, head.length, ROLE_TOOL_RESULT)) {
+            return;
+          }
+          if (bufferStartsWithAt(head, roleStart, head.length, ROLE_ASSISTANT_CONTENT)) {
+            const contentStart = roleStart + ROLE_ASSISTANT_CONTENT.length;
+            const contentLead = contentStart < head.length ? head[contentStart] : 0;
+            if (contentLead === 0x5b || contentLead === 0x22) {
+              const timestamp = extractTrailingTimestamp(buf, rawStart, end);
+              if (Number.isFinite(timestamp)) {
+                lastActivity = Math.max(lastActivity ?? 0, timestamp);
+                return;
+              }
+            }
+          } else if (firstMessage && bufferStartsWithAt(head, roleStart, head.length, ROLE_USER_CONTENT)) {
+            const contentStart = roleStart + ROLE_USER_CONTENT.length;
+            const contentLead = contentStart < head.length ? head[contentStart] : 0;
+            if (contentLead === 0x5b || contentLead === 0x22) {
+              const timestamp = extractTrailingTimestamp(buf, rawStart, end);
+              if (Number.isFinite(timestamp)) {
+                userPromptCount++;
+                lastActivity = Math.max(lastActivity ?? 0, timestamp);
+                return;
+              }
+            }
+          }
         }
       }
+
+      let entry: Record<string, unknown> | undefined;
+      try { entry = record(JSON.parse(buf.toString("utf8", rawStart, end))); } catch { return; }
+      if (!entry) return;
+      if (!header) {
+        if (entry.type !== "session" || typeof entry.id !== "string") {
+          invalidHeader = true;
+          return;
+        }
+        header = entry;
+        return;
+      }
+      if (entry.type === "session_info") name = typeof entry.name === "string" ? limitTitle(entry.name.trim()) || undefined : undefined;
+      if (entry.type !== "message") return;
+      const message = record(entry.message);
+      if (message?.role === "user") userPromptCount++;
+      if (!message || (message.role !== "user" && message.role !== "assistant") || !("content" in message)) return;
+      const timestamp = typeof message.timestamp === "number" ? message.timestamp
+        : typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+      if (Number.isFinite(timestamp)) lastActivity = Math.max(lastActivity ?? 0, timestamp);
+      if (!firstMessage && message.role === "user") {
+        firstMessage = previewUserContent(message.content);
+      }
+    };
+
+    try {
+      let carry: Buffer | undefined;
+      await new Promise<void>((resolveRead, rejectRead) => {
+        let settled = false;
+        const finish = (err?: unknown) => {
+          if (settled) return;
+          settled = true;
+          input.removeListener("data", onData);
+          input.removeListener("end", onEnd);
+          input.removeListener("error", onError);
+          if (err !== undefined) rejectRead(err);
+          else resolveRead();
+        };
+        const onData = (raw: Buffer | string) => {
+          const chunk = typeof raw === "string" ? Buffer.from(raw) : raw;
+          let start = 0;
+          let nl = chunk.indexOf(0x0a, start);
+          if (carry) {
+            if (nl === -1) {
+              carry = Buffer.concat([carry, chunk]);
+              return;
+            }
+            const joined = Buffer.concat([carry, chunk.subarray(0, nl)]);
+            carry = undefined;
+            processLine(joined, 0, joined.length);
+            if (invalidHeader) { finish(); return; }
+            start = nl + 1;
+            nl = chunk.indexOf(0x0a, start);
+          }
+          while (nl !== -1) {
+            processLine(chunk, start, nl);
+            if (invalidHeader) { finish(); return; }
+            start = nl + 1;
+            nl = chunk.indexOf(0x0a, start);
+          }
+          if (start < chunk.length) carry = Buffer.from(chunk.subarray(start));
+        };
+        const onEnd = () => {
+          if (carry && carry.length > 0) processLine(carry, 0, carry.length);
+          finish();
+        };
+        const onError = (err: unknown) => finish(err);
+        input.on("data", onData);
+        input.on("end", onEnd);
+        input.on("error", onError);
+      });
+      if (invalidHeader) return undefined;
       // Destroying a FileHandle stream also closes its descriptor, even with
       // autoClose:false. Validate both identities before releasing the stream.
       if (!header || !sameFile(await file.stat(), expected) || !sameFile(await stat(path), expected)) return undefined;
@@ -100,7 +222,6 @@ async function readSummary(path: string, expected: SessionFileSnapshot): Promise
         modified: new Date(lastActivity !== undefined && lastActivity > 0 ? lastActivity : Number.isFinite(created) ? created : expected.mtimeMs),
       };
     } finally {
-      lines.close();
       input.destroy();
     }
   } finally {
@@ -121,8 +242,14 @@ export function createSessionCatalog() {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") { cache.clear(); return []; }
         throw error;
       }
-      const paths = names.filter(name => name.endsWith(".jsonl")).map(name => join(directory, name));
-      const currentPaths = new Set(paths);
+      const paths: string[] = [];
+      const currentPaths = new Set<string>();
+      for (const name of names) {
+        if (!name.endsWith(".jsonl")) continue;
+        const full = join(directory, name);
+        paths.push(full);
+        currentPaths.add(full);
+      }
       for (const path of cache.keys()) if (!currentPaths.has(path)) cache.delete(path);
       const summaries: SessionSummary[] = [];
       let next = 0;
@@ -149,7 +276,8 @@ export function createSessionCatalog() {
         }
       }));
       // Apply project isolation to fresh summaries and unreadable cached fallbacks alike.
-      return summaries.filter(summary => summary.cwd && expandPath(summary.cwd) === expandPath(cwd));
+      const targetCwd = expandPath(cwd);
+      return summaries.filter(summary => summary.cwd && expandPath(summary.cwd) === targetCwd);
     };
     queue = queue.then(load, load);
     return queue;

@@ -204,3 +204,59 @@ test("catalog bounds long session names and text previews without caching full m
       "unchanged previews are reused from the cache");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("catalog fast-path matches full JSONL semantics across large multi-chunk histories, CRLF, and edge entries", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-catalog-fastpath-"));
+  try {
+    const file = join(root, "mixed.jsonl");
+    const bigText = "中".repeat(150_000); // >300 KB UTF-8 so stream splits across chunks and UTF-8 boundaries
+    const lines = [
+      JSON.stringify({ type: "session", version: 3, id: "mixed-1", timestamp: "2026-01-01T00:00:00.000Z", cwd: root }),
+      JSON.stringify({ type: "session_info", id: "i1", name: "Initial Name" }),
+      JSON.stringify({ type: "message", id: "m1", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: "First prompt" }], timestamp: 10_000 } }),
+      JSON.stringify({ type: "message", id: "m2", timestamp: "2026-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: bigText }], timestamp: 20_000 } }),
+      JSON.stringify({ type: "message", id: "m3", timestamp: "2026-01-01T00:00:03.000Z", message: { role: "toolResult", toolName: "read", toolCallId: "t1", content: [{ type: "text", text: bigText }], isError: false, timestamp: 999_999 } }),
+      // Assistant with extra field after timestamp (must still extract 30_000 via fallback)
+      JSON.stringify({ type: "message", id: "m4", timestamp: "2026-01-01T00:00:04.000Z", message: { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 30_000, stopReason: "stop" } }),
+      // Second user prompt with string content and trailing timestamp
+      JSON.stringify({ type: "message", id: "m5", timestamp: "2026-01-01T00:00:05.000Z", message: { role: "user", content: "Second prompt", timestamp: 40_000 } }),
+      // Malformed/truncated line should be ignored cleanly
+      '{"type":"message","message":{"role":"user","content":"truncated',
+      // Malformed JSON with leading-zero timestamp must fall back to JSON.parse and be ignored
+      '{"type":"message","message":{"role":"user","content":"bad zero","timestamp":0007}}',
+      '{"type":"message","message":{"role":"assistant","content":"bad zero","timestamp":000999}}',
+      // Session info clearing name
+      JSON.stringify({ type: "session_info", id: "i2", name: "   " }),
+    ];
+    writeFileSync(file, lines.join("\r\n") + "\r\n");
+
+    const catalog = createSessionCatalog();
+    const rows = await catalog(root, root);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.id, "mixed-1");
+    assert.equal(rows[0]!.firstMessage, "First prompt");
+    assert.equal(rows[0]!.userPromptCount, 2);
+    assert.equal(rows[0]!.name, undefined);
+    assert.equal(rows[0]!.modified.getTime(), 40_000);
+
+    // Valid timestamp:0 must still be accepted
+    const zeroFile = join(root, "zero.jsonl");
+    writeFileSync(zeroFile, [
+      JSON.stringify({ type: "session", version: 3, id: "zero-1", timestamp: "2026-01-01T00:00:00.000Z", cwd: root }),
+      '{"type":"message","message":{"role":"user","content":"epoch","timestamp":0}}',
+    ].join("\n") + "\n");
+    const zeroRows = await catalog(root, root);
+    const zeroRow = zeroRows.find((r) => r.id === "zero-1")!;
+    assert.equal(zeroRow.firstMessage, "epoch");
+    assert.equal(zeroRow.userPromptCount, 1);
+    // And leading-zero timestamp alone must not produce a 1970-01-01T00:00:00.007Z phantom date
+    const badOnlyFile = join(root, "bad-only.jsonl");
+    writeFileSync(badOnlyFile, [
+      JSON.stringify({ type: "session", version: 3, id: "bad-1", timestamp: "2026-01-02T00:00:00.000Z", cwd: root }),
+      '{"type":"message","message":{"role":"assistant","content":"bad","timestamp":0007}}',
+    ].join("\n") + "\n");
+    const badRows = await catalog(root, root);
+    const badRow = badRows.find((r) => r.id === "bad-1")!;
+    assert.equal(badRow.modified.getTime(), Date.parse("2026-01-02T00:00:00.000Z"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -2,7 +2,7 @@ import { convertToLlm, type ExtensionAPI, type ExtensionContext } from "@earendi
 import { readBranchKey, sameBranchKey, type BranchKey } from "./usage.ts";
 
 
-const knownRoles = new Set(["user", "assistant", "toolResult", "custom", "bashExecution", "compactionSummary", "branchSummary"]);
+const wrapperRoles = new Set(["bashExecution", "compactionSummary", "branchSummary"]);
 
 export const CONTEXT_CATEGORIES = ["System", "Tools", "Messages", "Tool Results", "Summary", "Other"] as const;
 export type ContextCategory = typeof CONTEXT_CATEGORIES[number];
@@ -18,23 +18,58 @@ export type ContextEstimate = {
 };
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue => value !== null && typeof value === "object" ? value as RecordValue : {};
-const text = (value: unknown): string => typeof value === "string" ? value : "";
 
-function isImageNode(value: RecordValue, providerPayload: boolean): boolean {
-  return value.type === "image" || value.type === "image_url" || value.type === "input_image"
-    || (providerPayload && (text(record(value.inlineData).mimeType).startsWith("image/")
-      || (typeof record(value.image).format === "string" && record(value.image).source !== undefined)));
+function isImageObject(obj: RecordValue, providerPayload: boolean): boolean {
+  const kind = obj.type;
+  if (kind === "image" || kind === "image_url" || kind === "input_image") return true;
+  if (!providerPayload) return false;
+  const inlineData = obj.inlineData;
+  if (
+    inlineData !== null &&
+    typeof inlineData === "object" &&
+    typeof (inlineData as RecordValue).mimeType === "string" &&
+    ((inlineData as RecordValue).mimeType as string).startsWith("image/")
+  ) {
+    return true;
+  }
+  const image = obj.image;
+  if (
+    image !== null &&
+    typeof image === "object" &&
+    typeof (image as RecordValue).format === "string" &&
+    (image as RecordValue).source !== undefined
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function countImages(value: unknown, source: "message" | "provider payload"): ImagesWireEstimate {
   if (value === undefined || value === null) return { images: 0, source: "unavailable" };
+  if (typeof value !== "object") return { images: 0, source };
+  const providerPayload = source === "provider payload";
   let images = 0;
   const seen = new WeakSet<object>();
-  const visit = (node: unknown): void => {
-    if (node === null || typeof node !== "object" || seen.has(node)) return;
+  const visit = (node: object): void => {
+    if (seen.has(node) || ArrayBuffer.isView(node)) return;
     seen.add(node);
-    if (isImageNode(record(node), source === "provider payload")) images++;
-    else for (const child of Object.values(node)) visit(child);
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const item = node[i];
+        if (item !== null && typeof item === "object") visit(item);
+      }
+    } else {
+      const obj = node as RecordValue;
+      if (isImageObject(obj, providerPayload)) {
+        images++;
+      } else {
+        for (const key in obj) {
+          if (key === "usage" || !Object.hasOwn(obj, key)) continue;
+          const child = obj[key];
+          if (child !== null && typeof child === "object") visit(child);
+        }
+      }
+    }
     seen.delete(node);
   };
   visit(value);
@@ -44,17 +79,26 @@ function countImages(value: unknown, source: "message" | "provider payload"): Im
 /** Local text heuristic, not a model tokenizer or provider usage measurement. */
 export const estimateTextTokens = (value: string): number => Math.ceil(value.length / 4);
 
-function contentText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (!Array.isArray(value)) return "";
-  return value.map((item) => {
-    const block = record(item);
-    if (block.type === "text") return text(block.text);
-    if (block.type === "thinking") return text(block.thinking);
-    if (block.type === "toolCall") return text(block.name) + JSON.stringify(block.arguments ?? {});
+function contentLength(value: unknown): number {
+  if (typeof value === "string") return value.length;
+  if (!Array.isArray(value)) return 0;
+  let total = 0;
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (item === null || typeof item !== "object") continue;
+    const block = item as RecordValue;
+    if (block.type === "text") {
+      if (typeof block.text === "string") total += block.text.length;
+    } else if (block.type === "thinking") {
+      if (typeof block.thinking === "string") total += block.thinking.length;
+    } else if (block.type === "toolCall") {
+      if (typeof block.name === "string") total += block.name.length;
+      const serialized = JSON.stringify(block.arguments ?? {});
+      total += serialized === undefined ? 9 : serialized.length;
+    }
     // Images, signatures and provider-specific blocks have unknown cost.
-    return "";
-  }).join("");
+  }
+  return total;
 }
 
 type ToolDefinition = Pick<ReturnType<ExtensionAPI["getAllTools"]>[number], "name" | "description" | "parameters">;
@@ -130,19 +174,25 @@ export type MessageContextEstimate = {
 /** Everything the active branch's messages contribute; the expensive half of an estimate. */
 export function estimateMessageContext(messages: readonly unknown[]): MessageContextEstimate {
   const counts: Record<MessageCategory, number> = { Messages: 0, "Tool Results": 0, Summary: 0, Other: 0 };
-  for (const value of messages) {
-    const message = record(value);
-    if (message.role === "bashExecution" && message.excludeFromContext) continue;
-    const category: MessageCategory = message.role === "toolResult" ? "Tool Results"
-      : message.role === "compactionSummary" || message.role === "branchSummary" ? "Summary"
-      : message.role === "user" || message.role === "assistant" ? "Messages" : "Other";
+  for (let i = 0; i < messages.length; i++) {
+    const value = messages[i];
+    if (value === null || typeof value !== "object") continue;
+    const message = value as RecordValue;
+    const role = message.role;
+    if (role === "bashExecution" && message.excludeFromContext) continue;
+    const category: MessageCategory = role === "toolResult" ? "Tool Results"
+      : role === "compactionSummary" || role === "branchSummary" ? "Summary"
+      : role === "user" || role === "assistant" ? "Messages" : "Other";
     // Let the public SDK supply summary/bash wrappers; retain the original role for attribution.
-    // Unknown extension roles safely fall back to observable outer content only.
-    const body = knownRoles.has(text(message.role))
-      ? convertToLlm([value as Parameters<typeof convertToLlm>[0][number]])
-        .map(converted => contentText(converted.content)).join("")
-      : contentText(message.content);
-    counts[category] += estimateTextTokens(body);
+    // Standard LLM/custom/unknown roles pass content directly without intermediate array wrapping.
+    let charLength = 0;
+    if (typeof role === "string" && wrapperRoles.has(role)) {
+      const converted = convertToLlm([value as Parameters<typeof convertToLlm>[0][number]]);
+      for (let j = 0; j < converted.length; j++) charLength += contentLength(converted[j]!.content);
+    } else {
+      charLength = contentLength(message.content);
+    }
+    counts[category] += Math.ceil(charLength / 4);
   }
   return { counts, imagesWire: countImages(messages, "message") };
 }
