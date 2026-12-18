@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.30.6
+
+- Optimize session catalog cold scans in `extensions/session/catalog.ts` with chunked newline framing and safe trailing-timestamp fast paths (while keeping `sameFile` race checks and falling back to full `JSON.parse` on any non-standard or malformed lines).
+- Add cross-frame render caching to the Sidebar panels (`ContextPanel`, `ToolViewPanel`, `SessionPanel`) and viewport padding helpers, cache frozen `ActivityTracker.getSnapshot()` outputs until state changes, and cache `gradientText` segments.
+- Lazily instantiate Thinking Markdown bodies only when expanded, reuse the existing `Markdown` instance across streaming updates (`setText`), and optimize `ThinkingBlockView` line decoration and visibility checks.
+- Speed up CTX context estimation and image counting (`extensions/ctx/data.ts`) by avoiding per-node `Object.values` allocations, skipping non-image `usage`/typed-array subtrees, and invoking `convertToLlm` only for wrapper roles.
+- Pre-index normalized MCP server prefixes and cache frozen snapshots in `ToolUsageTracker` (`extensions/tool-view/usage.ts`), and avoid redundant full session resets when active MCP server names are unchanged.
+- Replace `split("\n")` array allocations in compact tool output line/diff counting (`extensions/tool-view/controller.ts`) with single-pass scans, and cache parsed MCP config files by file metadata and active language in `extensions/mcp/status-center.ts`.
+
 ## 1.30.5
 
 - Update development dependencies in `package-lock.json` (`@types/node` `22.20.5` → `22.20.8`, `tsx` `4.23.15` → `4.23.16`).
