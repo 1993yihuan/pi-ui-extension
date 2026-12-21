@@ -239,6 +239,56 @@ type RecordedExecution = {
   readonly scope: ToolUsageScope;
 };
 
+function proxyDetailsFor(toolName: string, rawDetails: unknown): unknown {
+  return MCP_PROXY_TOOLS.has(toolName) ? rawDetails : undefined;
+}
+
+/** Visit persisted direct and nested tool executions in a branch without allocating an intermediate list. */
+function forEachBranchExecution(
+  entries: readonly unknown[],
+  seenIds: Set<string>,
+  visit: (execution: RecordedExecution) => void,
+): void {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = asRecord(entries[i]);
+    if (entry?.type !== "message") continue;
+    const message = asRecord(entry.message);
+    if (message?.role !== "toolResult") continue;
+    const toolName = nonEmptyString(message.toolName);
+    if (!toolName) continue;
+    const id = nonEmptyString(message.toolCallId);
+    if (!id || !seenIds.has(id)) {
+      if (id) seenIds.add(id);
+      visit({
+        toolName,
+        details: proxyDetailsFor(toolName, message.details),
+        scope: "direct",
+        ...(id ? { id } : {}),
+      });
+    }
+    const rawNested = message.nestedCalls;
+    if (rawNested === undefined) continue;
+    const calls = asRecord(rawNested)?.calls;
+    if (!Array.isArray(calls)) continue;
+    for (let j = 0; j < calls.length; j++) {
+      const call = asRecord(calls[j]);
+      const nestedName = nonEmptyString(call?.name);
+      if (!nestedName) continue;
+      const nestedId = nonEmptyString(call?.id);
+      if (nestedId) {
+        if (seenIds.has(nestedId)) continue;
+        seenIds.add(nestedId);
+      }
+      visit({
+        toolName: nestedName,
+        details: undefined,
+        scope: "nested",
+        ...(nestedId ? { id: nestedId } : {}),
+      });
+    }
+  }
+}
+
 /** Rehydrate only bounded, persisted call metadata; never read arguments or output. */
 function pushNestedExecutions(raw: unknown, out: RecordedExecution[]): void {
   const calls = asRecord(raw)?.calls;
@@ -296,37 +346,9 @@ export function createToolUsageTracker(
       const index = getServerIndex(mcpServerNames);
       const branchIds = new Set<string>();
       sessionCounts = new Map();
-      for (let i = 0; i < entries.length; i++) {
-        const entry = asRecord(entries[i]);
-        if (entry?.type !== "message") continue;
-        const message = asRecord(entry.message);
-        if (message?.role !== "toolResult") continue;
-        const toolName = nonEmptyString(message.toolName);
-        if (!toolName) continue;
-        const id = nonEmptyString(message.toolCallId);
-        if (!id || !branchIds.has(id)) {
-          if (id) branchIds.add(id);
-          const details = toolName === "mcpScript" || MCP_PROXY_TOOLS.has(toolName) ? message.details : undefined;
-          recordExecution(sessionCounts, { toolName, details, scope: "direct", ...(id ? { id } : {}) }, index);
-        }
-        const rawNested = message.nestedCalls;
-        if (rawNested !== undefined) {
-          const calls = asRecord(rawNested)?.calls;
-          if (Array.isArray(calls)) {
-            for (let j = 0; j < calls.length; j++) {
-              const call = asRecord(calls[j]);
-              const nestedName = nonEmptyString(call?.name);
-              if (!nestedName) continue;
-              const nestedId = nonEmptyString(call?.id);
-              if (nestedId) {
-                if (branchIds.has(nestedId)) continue;
-                branchIds.add(nestedId);
-              }
-              recordExecution(sessionCounts, { toolName: nestedName, details: undefined, scope: "nested", ...(nestedId ? { id: nestedId } : {}) }, index);
-            }
-          }
-        }
-      }
+      forEachBranchExecution(entries, branchIds, (execution) => {
+        recordExecution(sessionCounts, execution, index);
+      });
       if (options.preserveExchange === true) {
         exchangeCounts = new Map();
         for (const execution of unique(exchangeExecutions)) {
@@ -346,9 +368,7 @@ export function createToolUsageTracker(
       const toolId = nonEmptyString(event.toolCallId);
       const executions: RecordedExecution[] = [{
         toolName: event.toolName,
-        details: event.toolName === "mcpScript" || MCP_PROXY_TOOLS.has(event.toolName)
-          ? asRecord(event.result)?.details
-          : undefined,
+        details: proxyDetailsFor(event.toolName, asRecord(event.result)?.details),
         scope: nonEmptyString(event.parentToolCallId) ? "nested" : "direct",
         ...(toolId ? { id: toolId } : {}),
       }];
@@ -380,30 +400,11 @@ function usageCountsFromBranch(entries: readonly unknown[], mcpServerNames: Iter
   const counts: UsageName[] = [];
   const index = buildServerIndex([...mcpServerNames]);
   const seen = new Set<string>();
-  const executions: RecordedExecution[] = [];
-  for (const value of entries) {
-    const entry = asRecord(value);
-    if (entry?.type !== "message") continue;
-    const message = asRecord(entry.message);
-    if (message?.role !== "toolResult") continue;
-    const toolName = nonEmptyString(message.toolName);
-    if (!toolName) continue;
-    const id = nonEmptyString(message.toolCallId);
-    executions.push({
-      toolName,
-      scope: "direct",
-      details: message.details,
-      ...(id ? { id } : {}),
-    });
-    pushNestedExecutions(message.nestedCalls, executions);
-  }
-  for (const execution of executions) {
-    if (execution.id && seen.has(execution.id)) continue;
-    if (execution.id) seen.add(execution.id);
+  forEachBranchExecution(entries, seen, (execution) => {
     const usage = parseUsage(execution.toolName, execution.details, index);
     if (usage.topLevelName) counts.push({ name: usage.topLevelName, kind: "tool" });
     for (const name of usage.mcpServers) counts.push({ name, kind: "mcp" });
-  }
+  });
   return counts;
 }
 

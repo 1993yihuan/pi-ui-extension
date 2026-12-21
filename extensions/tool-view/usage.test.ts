@@ -376,3 +376,89 @@ test("getSnapshot reuses cached object when unchanged, invalidates on mutations,
   }], servers);
   assert.deepEqual(tracker.getSnapshot().counts.filter((c) => c.kind === "mcp"), []);
 });
+
+test("resetSession and toolNamesFromBranch stay consistent across nestedCalls, duplicates, and mcpScript", () => {
+  const servers = ["docs", "codebase-memory-mcp"];
+  const entries = [
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "parent-1",
+        toolName: "codemode",
+        details: { server: "ignored-for-non-proxy" },
+        nestedCalls: {
+          calls: [
+            { id: "parent-1/1", name: "bash", status: "ok" },
+            { id: "parent-1/2", name: "mcp__docs__search", status: "ok" },
+            { id: "parent-1/2", name: "mcp__docs__search", status: "ok" },
+          ],
+        },
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "parent-1",
+        toolName: "codemode",
+        nestedCalls: {
+          calls: [
+            { id: "parent-1/1", name: "bash", status: "ok" },
+            { id: "parent-1/3", name: "read", status: "ok" },
+          ],
+        },
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "script-1",
+        toolName: "mcpScript",
+        details: {
+          mode: "script",
+          calls: [
+            { operation: "search", query: "graph", ok: true },
+            { operation: "call", path: "codebase-memory-mcp_search_graph", ok: true },
+            { operation: "call", path: "docs_lookup", ok: true },
+          ],
+        },
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "proxy-1",
+        toolName: "mcp",
+        details: { mode: "call", server: "docs", tool: "get" },
+      },
+    },
+  ];
+
+  const tracker = createToolUsageTracker();
+  tracker.resetSession(entries, servers);
+
+  const fromTracker = new Map<string, number>();
+  for (const row of tracker.getSnapshot().counts) {
+    fromTracker.set(row.name, (fromTracker.get(row.name) ?? 0) + row.session);
+  }
+
+  const fromBranch = new Map<string, number>();
+  for (const name of toolNamesFromBranch(entries, servers)) {
+    fromBranch.set(name, (fromBranch.get(name) ?? 0) + 1);
+  }
+
+  assert.deepEqual(fromBranch, fromTracker);
+  assert.deepEqual(Object.fromEntries(fromTracker), {
+    codemode: 1,
+    mcp: 1,
+    mcpScript: 1,
+    bash: 1,
+    mcp__docs__search: 1,
+    read: 1,
+    docs: 3,
+    "codebase-memory-mcp": 1,
+  });
+});
