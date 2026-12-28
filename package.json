@@ -40,8 +40,8 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "^22.19.19",
     "tsx": "^4.20.6",
     "typescript": "^7.0.2"
