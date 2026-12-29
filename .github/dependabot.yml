@@ -16,10 +16,9 @@ updates:
       - dependency-name: "@types/node"
         update-types:
           - "version-update:semver-major"
+      # Pi SDK bumps require updating scripts/ci.mjs, .github/workflows/ci.yml, and docs in lockstep.
+      - dependency-name: "@earendil-works/pi-*"
     groups:
-      pi-core:
-        patterns:
-          - "@earendil-works/pi-*"
       npm-dependencies:
         patterns:
           - "*"

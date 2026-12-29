@@ -46,6 +46,17 @@ test("the required matrix matches the workflow, the declared minimums and the pi
   assert.match(workflow, /install-sdk \$\{\{ matrix\.pi-version \}\}/);
   assert.match(workflow, /verify-sdk \$\{\{ matrix\.pi-version \}\}/);
 });
+
+test("dependabot ignores @earendil-works/pi-* so automated PRs cannot drift from the CI matrix", () => {
+  const dependabot = readFileSync(new URL("../.github/dependabot.yml", import.meta.url), "utf8");
+  const ignoreBlock = dependabot.match(/\n\s+ignore:\n([\s\S]*?)\n\s+groups:/)?.[1] ?? "";
+  const piIgnoreMatch = ignoreBlock.match(/(?:^|\n)\s*-\s*dependency-name:\s*["']@earendil-works\/pi-\*["']\s*(\n[\s\S]*?)?(?=\n\s*-\s*dependency-name:|$)/);
+  assert.ok(piIgnoreMatch, "dependabot.yml must ignore @earendil-works/pi-* under ignore:");
+  assert.doesNotMatch(piIgnoreMatch[1] ?? "", /\bupdate-types:/,
+    "dependabot.yml must ignore all semver update types for @earendil-works/pi-*");
+  assert.doesNotMatch(dependabot, /\n\s+pi-core:\s*\n/,
+    "dependabot.yml must not declare a standalone pi-core update group");
+});
 test("an SDK axis cannot pass with a mixed or incomplete Pi family", () => {
   const complete = Object.fromEntries(SDK_PACKAGES.map(name => [`@earendil-works/${name}`, "1.5.0"]));
   const noBundle = ["the installed Pi CLI ships no dist/bundle/cli.js for the host bundle tests"];
